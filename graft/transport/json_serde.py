@@ -1,0 +1,66 @@
+import json
+from dataclasses import asdict, fields
+
+from graft.log import LogEntry
+from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+
+MESSAGE_TYPES = {
+    "RequestVote": RequestVote,
+    "RequestVoteResponse": RequestVoteResponse,
+    "AppendEntries": AppendEntries,
+    "AppendEntriesResponse": AppendEntriesResponse,
+}
+
+def serialize(message) -> str:
+    if type(message) not in MESSAGE_TYPES.values():
+        raise TypeError(f"not a Raft message: {message!r}")
+    
+    data = asdict(message)
+    data["type"] = type(message).__name__
+    
+    return json.dumps(data)
+
+def deserialize(text: str):
+    data = json.loads(text)
+    
+    if not isinstance(data, dict):
+        raise ValueError("a message must be a JSON object")
+    
+    type_name = data.pop("type", None)
+    if not isinstance(type_name, str) or type_name not in MESSAGE_TYPES:
+        raise ValueError(f"unknown message type: {type_name!r}")
+    
+    cls = MESSAGE_TYPES[type_name]
+    expected_fields = {field.name for field in fields(cls)}
+    
+    if set(data) != expected_fields:
+        raise ValueError(f"message {type_name} has unexpected fields: {set(data) - expected_fields}")
+    
+    for field in fields(cls):
+        value = data[field.name]
+        
+        if field.name == "entries":
+            data["entries"] = deserialize_entries(value)
+        elif type(value) != field.type:
+            raise ValueError(f"message {type_name} has field {field.name} with value {value!r} of type {type(value)}, expected {field.type}")
+    
+    return cls(**data)  
+
+def deserialize_entries(items) -> tuple:
+    if type(items) != list:
+        raise ValueError(f"entries must be a list, got {type(items)}")
+    
+    log_entries = []
+    
+    for item in items:
+        if (
+            type(item) == dict
+            and set(item) == {"term", "command"}
+            and type(item["term"]) == int
+        ):
+            log_entries.append(LogEntry(term=item["term"], command=item["command"]))
+        else:
+            raise ValueError(f"invalid entry: {item!r}")
+    
+    return tuple(log_entries)
+            

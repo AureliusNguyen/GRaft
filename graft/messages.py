@@ -1,0 +1,36 @@
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class RequestVote:
+    sender: str
+    receiver: str
+    term: int
+    last_log_index: int
+    last_log_term: int
+    
+@dataclass(frozen=True)
+class RequestVoteResponse:
+    sender: str
+    receiver: str
+    term: int
+    vote_granted: bool
+    
+@dataclass(frozen=True)
+class AppendEntries:
+    sender: str
+    receiver: str
+    term: int
+    prev_log_index: int
+    prev_log_term: int
+    entries: tuple
+    
+@dataclass(frozen=True)
+class AppendEntriesResponse:
+    sender: str
+    receiver: str
+    term: int
+    success: bool
+    match_index: int
+

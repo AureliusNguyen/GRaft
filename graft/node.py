@@ -1,0 +1,206 @@
+from enum import Enum
+from graft.log import Log, LogEntry
+from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse
+import random
+
+class Role(Enum):
+    FOLLOWER = "follower"
+    CANDIDATE = "candidate"
+    LEADER = "leader"
+
+class RaftNode:
+    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random):
+        self.node_id = node_id
+        self.peers = peers
+        self.election_timeout = election_timeout
+        self.rng = rng
+        self.role = Role.FOLLOWER
+        self.current_term = 0
+        self.voted_for = None
+        self.heartbeat_interval = heartbeat_interval
+        self.heartbeat_ticks_remaining = heartbeat_interval
+        self.log = Log()
+        self.votes_received = set()
+        self.next_index = {}
+        self.match_index = {}
+        
+        self.reset_election_timer()
+
+    def reset_election_timer(self):
+        self.ticks_remaining = self.rng.randint(self.election_timeout, self.election_timeout * 2)
+
+    def tick(self) -> list:
+        if self.role == Role.LEADER:
+            self.heartbeat_ticks_remaining -= 1
+            
+            if self.heartbeat_ticks_remaining > 0:
+                return []
+            
+            return self.send_hearbeat()
+
+        self.ticks_remaining -= 1
+        
+        if self.ticks_remaining > 0:
+            return []
+
+        else:
+            return self.start_election()
+        
+    def start_election(self) -> list:
+        self.role = Role.CANDIDATE
+        self.current_term += 1
+        self.voted_for = self.node_id
+        self.votes_received = {self.node_id}
+        self.try_to_become_leader()
+        self.reset_election_timer()
+        
+        votes = []
+        
+        for peer in self.peers:
+            votes.append(RequestVote(self.node_id, peer, self.current_term, self.log.last_index, self.log.last_term))
+            
+        return votes
+
+    def catch_up(self, term: int):
+        if term > self.current_term:
+            self.current_term = term
+            self.role = Role.FOLLOWER
+            self.voted_for = None
+
+    def handle_request_vote(self, message: RequestVote) -> list[RequestVoteResponse]:
+        # Phase 1: catch up if the message is from a newer term
+        self.catch_up(message.term)
+            
+        # Phase 2: decide if we should grant the vote to the sender
+        same_term = message.term == self.current_term
+        vote_is_free = not self.voted_for or self.voted_for == message.sender
+        # Log is ok if sender's last log of the term is > ours. Tie breaker by index if in the same term.
+        log_is_ok = message.last_log_term > self.log.last_term or (message.last_log_term == self.log.last_term and message.last_log_index >= self.log.last_index)
+        granted = same_term and vote_is_free and log_is_ok
+        
+        # Phase 3: act on the decision, then reply once
+        if granted:
+            self.voted_for = message.sender
+            self.reset_election_timer()
+        
+        return [RequestVoteResponse(self.node_id, message.sender, self.current_term, granted)]
+            
+    def handle_request_vote_response(self, message: RequestVoteResponse) -> list:
+        # Phase 1: seeing a higher term means we are behind, so we need to update our term and become a follower
+        self.catch_up(message.term)
+        
+        # Phase 2: decide if this response is a vote from another node for us
+        still_candidate = self.role == Role.CANDIDATE
+        same_election = message.term == self.current_term
+        our_vote_is_granted = still_candidate and same_election and message.vote_granted
+        
+        # Phase 3: act on the decision, then reply once
+        if our_vote_is_granted:
+            self.votes_received.add(message.sender)
+            return self.try_to_become_leader()
+            
+        return []
+            
+    def try_to_become_leader(self):
+        cluster_size = len(self.peers) + 1
+        
+        if len(self.votes_received) * 2 > cluster_size:
+            self.role = Role.LEADER
+            self.reset_election_timer()
+            
+            for peer in self.peers:
+                self.next_index[peer] = self.log.last_index + 1
+                self.match_index[peer] = 0
+                
+            return self.send_hearbeat()
+            
+        return []
+
+    def send_hearbeat(self) -> list:
+        self.heartbeat_ticks_remaining = self.heartbeat_interval
+        heartbeats = []
+        
+        for peer in self.peers:
+            heartbeats.append(self.append_entries_for(peer))
+            
+        return heartbeats
+    
+    def append_entries_for(self, peer) -> AppendEntries:
+        prev_log_index = self.next_index[peer] - 1
+        prev_log_term = self.log.term_at(prev_log_index)
+        entries = tuple(self.log.entries_from(self.next_index[peer]))
+        return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries)
+    
+    def propose(self, command):
+        if self.role != Role.LEADER:
+            return None
+        
+        return self.log.append(LogEntry(term=self.current_term, command=command))
+        
+        
+    def handle_append_entries(self, message: AppendEntries) -> list[AppendEntriesResponse]:
+        # Phase 1: seeing a higher term means we are behind, so we need to update our term and become a follower
+        self.catch_up(message.term)
+        
+        # Phase 2: check if this is from the leader of my current term and if I am up to date
+        from_current_leader = message.term == self.current_term 
+        
+        if from_current_leader:
+            self.role = Role.FOLLOWER
+            self.reset_election_timer()
+            
+        success = from_current_leader and self.log.matches(message.prev_log_index, message.prev_log_term)
+        
+        # Phase 3: act on the decision, then reply once
+        if success:
+            self.store_entries(message.prev_log_index, message.entries)
+            match_index = message.prev_log_index + len(message.entries)
+        else:
+            match_index = 0
+            
+        return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, success, match_index)]
+    
+    def handle_append_entries_response(self, message: AppendEntriesResponse) -> list:
+        self.catch_up(message.term)
+        
+        if self.role != Role.LEADER or message.term != self.current_term:
+            return []
+        
+        peer = message.sender
+        
+        if message.success:
+            self.match_index[peer] = max(self.match_index[peer], message.match_index)
+            self.next_index[peer] = self.match_index[peer] + 1
+            
+            return []
+        
+        self.next_index[peer] = max(self.next_index[peer] - 1, self.match_index[peer] + 1)
+        return [self.append_entries_for(peer)]
+    
+    def handle(self, message) -> list:
+        if isinstance(message, RequestVote):
+            return self.handle_request_vote(message)
+        
+        if isinstance(message, RequestVoteResponse):
+            return self.handle_request_vote_response(message)
+        
+        if isinstance(message, AppendEntries):
+            return self.handle_append_entries(message)
+        
+        if isinstance(message, AppendEntriesResponse):
+            return self.handle_append_entries_response(message)
+        
+        raise TypeError(f"Not a Raft message: {message!r}")
+        
+    def store_entries(self, prev_log_index, entries):
+        for offset, entry in enumerate(entries, start=1):
+            index = prev_log_index + offset
+            
+            # conflict: we have an entry at index, and its term differs from entry.term
+            if index <= self.log.last_index and not self.log.matches(index, entry.term):
+                self.log.truncate_from(index)
+                
+            # missing: we don't have an entry at index, meaning the index is past the end of our log
+            if index > self.log.last_index:
+                self.log.append(entry)
+                            
