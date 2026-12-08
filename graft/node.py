@@ -23,6 +23,7 @@ class RaftNode:
         self.votes_received = set()
         self.next_index = {}
         self.match_index = {}
+        self.commit_index = 0
         
         self.reset_election_timer()
 
@@ -129,13 +130,16 @@ class RaftNode:
         prev_log_index = self.next_index[peer] - 1
         prev_log_term = self.log.term_at(prev_log_index)
         entries = tuple(self.log.entries_from(self.next_index[peer]))
-        return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries)
+        return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries, leader_commit=self.commit_index)
     
     def propose(self, command):
         if self.role != Role.LEADER:
             return None
         
-        return self.log.append(LogEntry(term=self.current_term, command=command))
+        proposed_index = self.log.append(LogEntry(term=self.current_term, command=command))
+        self.advance_commit_index()
+        
+        return proposed_index
         
         
     def handle_append_entries(self, message: AppendEntries) -> list[AppendEntriesResponse]:
@@ -155,10 +159,26 @@ class RaftNode:
         if success:
             self.store_entries(message.prev_log_index, message.entries)
             match_index = message.prev_log_index + len(message.entries)
+            self.commit_index = max(self.commit_index, min(message.leader_commit, match_index))
         else:
             match_index = 0
             
         return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, success, match_index)]
+    
+    def advance_commit_index(self):
+        for index in range(self.log.last_index, self.commit_index, -1):
+            if self.log.term_at(index) != self.current_term:
+                break
+            
+            holders = 1
+            
+            for peer in self.peers:
+                if self.match_index[peer] >= index:
+                    holders += 1
+                    
+            if holders * 2 > len(self.peers) + 1:
+                self.commit_index = index
+                break
     
     def handle_append_entries_response(self, message: AppendEntriesResponse) -> list:
         self.catch_up(message.term)
@@ -171,6 +191,7 @@ class RaftNode:
         if message.success:
             self.match_index[peer] = max(self.match_index[peer], message.match_index)
             self.next_index[peer] = self.match_index[peer] + 1
+            self.advance_commit_index()
             
             return []
         

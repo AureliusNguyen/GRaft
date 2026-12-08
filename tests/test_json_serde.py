@@ -18,7 +18,8 @@ MESSAGES = [
     RequestVote(sender="node-1", receiver="node-2", term=0, last_log_index=0, last_log_term=0),
     RequestVoteResponse(sender="b", receiver="a", term=3, vote_granted=True),
     RequestVoteResponse(sender="b", receiver="a", term=4, vote_granted=False),
-    AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=()),
+    AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0),
+    AppendEntries(sender="a", receiver="c", term=5, prev_log_index=4, prev_log_term=3, entries=(), leader_commit=4),
     AppendEntries(
         sender="a",
         receiver="c",
@@ -26,6 +27,7 @@ MESSAGES = [
         prev_log_index=3,
         prev_log_term=2,
         entries=(LogEntry(4, "set x 1"), LogEntry(5, "set y 2"), LogEntry(5, None)),
+        leader_commit=0,
     ),
     AppendEntriesResponse(sender="c", receiver="a", term=5, success=True, match_index=0),
     AppendEntriesResponse(sender="c", receiver="a", term=6, success=False, match_index=0),
@@ -71,7 +73,7 @@ def test_serialized_request_vote_response():
 
 
 def test_serialized_append_entries():
-    message = AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=())
+    message = AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
     assert json.loads(serialize(message)) == {
         "type": "AppendEntries",
         "sender": "a",
@@ -80,6 +82,7 @@ def test_serialized_append_entries():
         "prev_log_index": 0,
         "prev_log_term": 0,
         "entries": [],
+        "leader_commit": 0,
     }
 
 
@@ -91,6 +94,7 @@ def test_serialized_append_entries_carries_its_entries_as_a_list_of_objects():
         prev_log_index=3,
         prev_log_term=2,
         entries=(LogEntry(4, "set x 1"), LogEntry(5, {"op": "set", "key": "y"})),
+        leader_commit=0,
     )
     assert json.loads(serialize(message))["entries"] == [
         {"term": 4, "command": "set x 1"},
@@ -126,9 +130,9 @@ def test_deserialize_reverses_serialize(message):
 def test_deserialize_reads_hand_written_json():
     text = (
         '{"term": 5, "receiver": "c",   "sender": "a", "type": "AppendEntries",'
-        ' "entries": [], "prev_log_term": 0, "prev_log_index": 0}'
+        ' "entries": [], "prev_log_term": 0, "prev_log_index": 0, "leader_commit": 0}'
     )
-    assert deserialize(text) == AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=())
+    assert deserialize(text) == AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
 
 
 def test_deserialize_keeps_true_and_false_as_booleans():
@@ -226,6 +230,7 @@ APPEND = {
     "prev_log_index": 3,
     "prev_log_term": 2,
     "entries": [{"term": 4, "command": "set x 1"}, {"term": 5, "command": "set y 2"}],
+    "leader_commit": 2,
 }
 
 
@@ -298,3 +303,19 @@ def test_deserialize_rejects_a_match_index_that_is_not_a_whole_number(match_inde
     )
     with pytest.raises(ValueError):
         deserialize(text)
+
+
+@pytest.mark.parametrize("leader_commit", ["2", 2.5, True, None, [2]])
+def test_deserialize_rejects_a_leader_commit_that_is_not_a_whole_number(leader_commit):
+    with pytest.raises(ValueError):
+        deserialize(json.dumps({**APPEND, "leader_commit": leader_commit}))
+
+
+def test_deserialize_rejects_append_entries_without_a_leader_commit():
+    without = {name: value for name, value in APPEND.items() if name != "leader_commit"}
+    with pytest.raises(ValueError):
+        deserialize(json.dumps(without))
+
+
+def test_deserialized_append_entries_keeps_its_leader_commit():
+    assert deserialize(json.dumps(APPEND)).leader_commit == 2

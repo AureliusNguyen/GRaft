@@ -56,7 +56,7 @@ def post(port, body, path="/message", method="POST"):
 
 
 def heartbeat(sender, receiver, term=1):
-    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=())
+    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def test_http_json_transport_is_a_transport(transports):
     [
         RequestVote(sender="a", receiver="b", term=3, last_log_index=7, last_log_term=2),
         RequestVoteResponse(sender="a", receiver="b", term=3, vote_granted=True),
-        AppendEntries(sender="a", receiver="b", term=5, prev_log_index=0, prev_log_term=0, entries=()),
+        AppendEntries(sender="a", receiver="b", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0),
         AppendEntries(
             sender="a",
             receiver="b",
@@ -91,6 +91,7 @@ def test_http_json_transport_is_a_transport(transports):
             prev_log_index=2,
             prev_log_term=1,
             entries=(LogEntry(4, "set x 1"), LogEntry(5, "set y 2")),
+            leader_commit=0,
         ),
         AppendEntriesResponse(sender="a", receiver="b", term=5, success=False, match_index=0),
     ],

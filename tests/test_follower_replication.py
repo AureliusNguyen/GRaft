@@ -43,6 +43,7 @@ def deliver(node, prev_log_index, prev_log_term, entries=(), term=LEADER_TERM, s
         prev_log_index=prev_log_index,
         prev_log_term=prev_log_term,
         entries=tuple(entries),
+        leader_commit=0,
     )
     responses = node.handle_append_entries(message)
     assert len(responses) == 1

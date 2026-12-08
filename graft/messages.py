@@ -25,6 +25,7 @@ class AppendEntries:
     prev_log_index: int
     prev_log_term: int
     entries: tuple
+    leader_commit: int
     
 @dataclass(frozen=True)
 class AppendEntriesResponse:

@@ -13,7 +13,7 @@ def make_network(**options):
 
 
 def message(sender, receiver, term=1):
-    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=())
+    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
 
 
 def test_memory_transport_is_a_transport():

@@ -54,8 +54,8 @@ CASES = [
     (make_node, RequestVote(sender="b", receiver="a", term=0, last_log_index=0, last_log_term=0), "handle_request_vote"),
     (make_candidate, RequestVoteResponse(sender="b", receiver="a", term=1, vote_granted=True), "handle_request_vote_response"),
     (make_candidate, RequestVoteResponse(sender="b", receiver="a", term=5, vote_granted=False), "handle_request_vote_response"),
-    (make_node, AppendEntries(sender="b", receiver="a", term=2, prev_log_index=0, prev_log_term=0, entries=()), "handle_append_entries"),
-    (make_candidate, AppendEntries(sender="b", receiver="a", term=0, prev_log_index=0, prev_log_term=0, entries=()), "handle_append_entries"),
+    (make_node, AppendEntries(sender="b", receiver="a", term=2, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0), "handle_append_entries"),
+    (make_candidate, AppendEntries(sender="b", receiver="a", term=0, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0), "handle_append_entries"),
     (make_leader, AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0), "handle_append_entries_response"),
     (make_leader, AppendEntriesResponse(sender="b", receiver="a", term=9, success=False, match_index=0), "handle_append_entries_response"),
 ]
@@ -87,7 +87,7 @@ def test_handle_returns_the_heartbeats_of_a_new_leader():
 
 def test_handle_returns_the_heartbeat_response():
     node = make_node()
-    assert node.handle(AppendEntries(sender="b", receiver="a", term=1, prev_log_index=0, prev_log_term=0, entries=())) == [
+    assert node.handle(AppendEntries(sender="b", receiver="a", term=1, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)) == [
         AppendEntriesResponse(sender="a", receiver="b", term=1, success=True, match_index=0)
     ]
 

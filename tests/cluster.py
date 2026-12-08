@@ -8,6 +8,7 @@ from graft.transport.memory import MemoryNetwork
 
 ELECTION_TIMEOUT = 10
 HEARTBEAT_INTERVAL = 3
+FULL_COMMIT_CHECK_EVERY = 20
 
 
 class Cluster:
@@ -32,8 +33,12 @@ class Cluster:
         self.highest_term_seen = {node_id: 0 for node_id in node_ids}
         self.vote_in_term = {}
         self.log_of_leader = {}
+        self.committed = {}
+        self.commit_seen = {node_id: 0 for node_id in node_ids}
+        self.steps = 0
 
     def step(self):
+        self.steps += 1
         self.network.advance()
         for node_id, server in self.servers.items():
             if node_id in self.stopped:
@@ -94,6 +99,12 @@ class Cluster:
     def has_converged(self):
         return self.is_stable() and self.logs_agree()
 
+    def commit_indexes(self):
+        return {node.node_id: node.commit_index for node in self.running_nodes()}
+
+    def everyone_committed(self, index):
+        return all(commit >= index for commit in self.commit_indexes().values())
+
     def is_stable(self):
         running = self.running_nodes()
         followers = [node for node in running if node.role == Role.FOLLOWER]
@@ -112,6 +123,7 @@ class Cluster:
             self.check_one_vote_per_term(node_id, node)
             self.check_log_terms(node_id, node)
             self.check_leader_only_appends(node_id, node)
+            self.check_committed_entries_never_change(node_id, node)
         self.check_logs_match()
 
     def check_one_leader_per_term(self, node_id, node):
@@ -168,3 +180,21 @@ class Cluster:
                     f"but differ before it: {first_log[:length]} and {second_log[:length]}"
                 )
                 return
+
+    def check_committed_entries_never_change(self, node_id, node):
+        commit = node.commit_index
+        assert commit >= self.commit_seen[node_id], (
+            f"{node_id} moved its commit point back from {self.commit_seen[node_id]} to {commit}"
+        )
+        assert commit <= node.log.last_index, (
+            f"{node_id} committed index {commit} but its log ends at {node.log.last_index}"
+        )
+        full_check = self.steps % FULL_COMMIT_CHECK_EVERY == 0
+        first = 1 if full_check else max(self.commit_seen[node_id], 1)
+        for index in range(first, commit + 1):
+            entry = node.log.entry_at(index)
+            agreed = self.committed.setdefault(index, entry)
+            assert agreed == entry, (
+                f"index {index} was committed as {agreed} but {node_id} holds {entry} there"
+            )
+        self.commit_seen[node_id] = commit

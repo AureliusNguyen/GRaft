@@ -72,7 +72,7 @@ def make_leader(seed=0, peers=("b", "c"), log_terms=()):
 
 
 def heartbeat(sender, receiver, term):
-    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=())
+    return AppendEntries(sender=sender, receiver=receiver, term=term, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
 
 
 def deliver_heartbeat(node, sender="b", term=1):
@@ -102,7 +102,7 @@ def assert_heartbeats_to_all_peers(messages, node):
 def test_append_entries_exposes_its_fields():
     entries = (LogEntry(2, "set x 1"), LogEntry(3, "set y 2"))
     message = AppendEntries(
-        sender="a", receiver="b", term=3, prev_log_index=7, prev_log_term=2, entries=entries
+        sender="a", receiver="b", term=3, prev_log_index=7, prev_log_term=2, entries=entries, leader_commit=0
     )
     assert (message.sender, message.receiver, message.term) == ("a", "b", 3)
     assert (message.prev_log_index, message.prev_log_term) == (7, 2)
@@ -111,13 +111,13 @@ def test_append_entries_exposes_its_fields():
 
 def test_append_entries_with_the_same_entries_are_equal_and_hashable():
     first = AppendEntries(
-        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "x"),)
+        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "x"),), leader_commit=0
     )
     same = AppendEntries(
-        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "x"),)
+        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "x"),), leader_commit=0
     )
     other = AppendEntries(
-        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "y"),)
+        sender="a", receiver="b", term=3, prev_log_index=1, prev_log_term=1, entries=(LogEntry(3, "y"),), leader_commit=0
     )
     assert first == same
     assert first != other
@@ -125,9 +125,9 @@ def test_append_entries_with_the_same_entries_are_equal_and_hashable():
 
 
 def test_append_entries_is_an_immutable_value():
-    message = AppendEntries(sender="a", receiver="b", term=3, prev_log_index=0, prev_log_term=0, entries=())
-    assert message == AppendEntries(sender="a", receiver="b", term=3, prev_log_index=0, prev_log_term=0, entries=())
-    assert message != AppendEntries(sender="a", receiver="c", term=3, prev_log_index=0, prev_log_term=0, entries=())
+    message = AppendEntries(sender="a", receiver="b", term=3, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
+    assert message == AppendEntries(sender="a", receiver="b", term=3, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
+    assert message != AppendEntries(sender="a", receiver="c", term=3, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
     with pytest.raises(AttributeError):
         message.term = 4
 
