@@ -129,6 +129,7 @@ class Cluster:
     def check_safety(self):
         for node_id, node in self.nodes.items():
             self.check_one_leader_per_term(node_id, node)
+            self.check_known_leader(node_id, node)
             self.check_term_never_decreases(node_id, node)
             self.check_one_vote_per_term(node_id, node)
             self.check_log_terms(node_id, node)
@@ -226,4 +227,13 @@ class Cluster:
         agreed = self.data_after.setdefault(applied, data)
         assert agreed == data, (
             f"after applying index {applied}, {node_id} holds {data} but another node held {agreed}"
+        )
+
+    def check_known_leader(self, node_id, node):
+        if node.leader_id is None:
+            return
+        first_leader = self.leader_of_term.setdefault(node.current_term, node.leader_id)
+        assert first_leader == node.leader_id, (
+            f"{node_id} names {node.leader_id} as leader of term {node.current_term}, "
+            f"but that term's leader is {first_leader}"
         )

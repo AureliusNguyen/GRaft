@@ -24,6 +24,7 @@ class RaftNode:
         self.next_index = {}
         self.match_index = {}
         self.commit_index = 0
+        self.leader_id = None
         
         self.reset_election_timer()
 
@@ -52,6 +53,7 @@ class RaftNode:
         self.current_term += 1
         self.voted_for = self.node_id
         self.votes_received = {self.node_id}
+        self.leader_id = None
         self.try_to_become_leader()
         self.reset_election_timer()
         
@@ -67,6 +69,7 @@ class RaftNode:
             self.current_term = term
             self.role = Role.FOLLOWER
             self.voted_for = None
+            self.leader_id = None
 
     def handle_request_vote(self, message: RequestVote) -> list[RequestVoteResponse]:
         # Phase 1: catch up if the message is from a newer term
@@ -108,6 +111,7 @@ class RaftNode:
         if len(self.votes_received) * 2 > cluster_size:
             self.role = Role.LEADER
             self.reset_election_timer()
+            self.leader_id = self.node_id
             
             for peer in self.peers:
                 self.next_index[peer] = self.log.last_index + 1
@@ -152,6 +156,7 @@ class RaftNode:
         if from_current_leader:
             self.role = Role.FOLLOWER
             self.reset_election_timer()
+            self.leader_id = message.sender
             
         success = from_current_leader and self.log.matches(message.prev_log_index, message.prev_log_term)
         
