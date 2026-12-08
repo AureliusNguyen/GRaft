@@ -4,6 +4,7 @@ import random
 
 from graft.node import RaftNode, Role
 from graft.server import Server
+from graft.store.in_memory import MemoryStore
 from graft.transport.memory import MemoryNetwork
 
 ELECTION_TIMEOUT = 10
@@ -24,8 +25,9 @@ class Cluster:
             )
             for node_id in node_ids
         }
+        self.stores = {node_id: MemoryStore() for node_id in node_ids}
         self.servers = {
-            node_id: Server(node, self.network.transport_for(node_id))
+            node_id: Server(node, self.network.transport_for(node_id), self.stores[node_id])
             for node_id, node in self.nodes.items()
         }
         self.stopped = set()
@@ -36,6 +38,8 @@ class Cluster:
         self.committed = {}
         self.commit_seen = {node_id: 0 for node_id in node_ids}
         self.steps = 0
+        self.data_after = {}
+        self.applied_seen = {node_id: 0 for node_id in node_ids}
 
     def step(self):
         self.steps += 1
@@ -105,6 +109,12 @@ class Cluster:
     def everyone_committed(self, index):
         return all(commit >= index for commit in self.commit_indexes().values())
 
+    def everyone_applied(self, index):
+        return all(self.stores[node.node_id].last_applied >= index for node in self.running_nodes())
+
+    def data(self):
+        return {node.node_id: self.stores[node.node_id].snapshot() for node in self.running_nodes()}
+
     def is_stable(self):
         running = self.running_nodes()
         followers = [node for node in running if node.role == Role.FOLLOWER]
@@ -124,6 +134,7 @@ class Cluster:
             self.check_log_terms(node_id, node)
             self.check_leader_only_appends(node_id, node)
             self.check_committed_entries_never_change(node_id, node)
+            self.check_stores_agree(node_id, node)
         self.check_logs_match()
 
     def check_one_leader_per_term(self, node_id, node):
@@ -198,3 +209,21 @@ class Cluster:
                 f"index {index} was committed as {agreed} but {node_id} holds {entry} there"
             )
         self.commit_seen[node_id] = commit
+
+    def check_stores_agree(self, node_id, node):
+        store = self.stores[node_id]
+        applied = store.last_applied
+        assert applied <= node.commit_index, (
+            f"{node_id} applied index {applied} but has only committed {node.commit_index}"
+        )
+        assert applied >= self.applied_seen[node_id], (
+            f"{node_id} went back from applied index {self.applied_seen[node_id]} to {applied}"
+        )
+        if applied == self.applied_seen[node_id]:
+            return
+        self.applied_seen[node_id] = applied
+        data = store.snapshot()
+        agreed = self.data_after.setdefault(applied, data)
+        assert agreed == data, (
+            f"after applying index {applied}, {node_id} holds {data} but another node held {agreed}"
+        )

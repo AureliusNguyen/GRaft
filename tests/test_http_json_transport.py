@@ -16,6 +16,7 @@ from graft.messages import (
 )
 from graft.node import RaftNode, Role
 from graft.server import Server
+from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from graft.transport.http_json import HttpJsonTransport
 from graft.transport.json_serde import serialize
@@ -290,7 +291,7 @@ def make_real_cluster(addresses, seed):
             heartbeat_interval=3,
             rng=random.Random(f"{seed}/{node_id}"),
         )
-        servers[node_id] = Server(node, HttpJsonTransport(node_id, addresses))
+        servers[node_id] = Server(node, HttpJsonTransport(node_id, addresses), MemoryStore())
         servers[node_id].transport.start()
     return servers
 
