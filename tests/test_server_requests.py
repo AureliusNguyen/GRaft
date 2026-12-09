@@ -11,6 +11,7 @@ from graft.node import RaftNode, Role
 from graft.server import MAX_PROPOSALS_PER_STEP, Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
+from tests.fakes import FakePersistence
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -45,7 +46,7 @@ def make_server(peers=("b", "c")):
         heartbeat_interval=HEARTBEAT,
         rng=random.Random(0),
     )
-    return Server(node, FakeTransport(), MemoryStore())
+    return Server(node, FakeTransport(), MemoryStore(), FakePersistence())
 
 
 def make_leader_server(peers=("b", "c")):
@@ -362,3 +363,52 @@ def test_a_cancelled_command_on_a_follower_causes_no_error():
     future.cancel()
     server.step()
     assert future.cancelled()
+
+
+def test_a_new_server_already_describes_its_node():
+    server = make_server()
+    assert server.status == {
+        "node_id": "a",
+        "role": "follower",
+        "term": 0,
+        "leader": None,
+        "last_index": 0,
+        "commit_index": 0,
+        "last_applied": 0,
+    }
+
+
+def test_the_status_is_refreshed_by_every_step():
+    server = make_leader_server(peers=())
+    assert server.status["role"] == "follower"
+    server.step()
+    assert server.status["role"] == "leader"
+    server.submit(set_command("x", "1"))
+    server.submit(set_command("y", "2"))
+    server.step()
+    assert server.status == {
+        "node_id": "a",
+        "role": "leader",
+        "term": 1,
+        "leader": "a",
+        "last_index": 2,
+        "commit_index": 2,
+        "last_applied": 2,
+    }
+
+
+def test_the_status_shows_entries_that_are_not_committed_yet():
+    server = make_leader_server()
+    server.submit(set_command("x", "1"))
+    server.step()
+    assert (server.status["last_index"], server.status["commit_index"], server.status["last_applied"]) == (1, 0, 0)
+
+
+def test_a_status_someone_is_reading_is_not_changed_by_later_steps():
+    server = make_leader_server(peers=())
+    server.step()
+    earlier = server.status
+    server.submit(set_command("x", "1"))
+    server.step()
+    assert earlier["last_index"] == 0
+    assert server.status["last_index"] == 1

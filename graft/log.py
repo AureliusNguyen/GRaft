@@ -5,6 +5,7 @@ from typing import Any
 class Log:
     def __init__(self):
         self.entries = []
+        self.unsaved_from = None
     
     @property
     def last_index(self):
@@ -22,6 +23,7 @@ class Log:
             raise ValueError("Term is invalid.")
         
         self.entries.append(entry)
+        self.mark_unsaved(self.last_index)
         
         return self.last_index
     
@@ -49,8 +51,18 @@ class Log:
         if index < 1:
             raise ValueError("Truncate index is invalid")
         
-        del self.entries[index - 1:]
+        if index <= self.last_index:
+            self.mark_unsaved(index)
         
+        del self.entries[index - 1:]
+
+    def mark_unsaved(self, index):
+        if self.unsaved_from is None or index < self.unsaved_from:
+            self.unsaved_from = index
+    
+    def mark_saved(self):
+        self.unsaved_from = None
+    
     def matches(self, index, term) -> bool:
         if  0 <= index <= self.last_index and term == self.term_at(index):
             return True

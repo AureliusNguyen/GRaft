@@ -15,26 +15,28 @@ SCRIPT = REPO / "run_node.py"
 NODE_IDS = ("a", "b", "c")
 STATE_LINE = re.compile(r"^node_id: (\w+), role: (follower|candidate|leader), term: (\d+)$")
 WAIT = 20.0
+API_PORT_OFFSET = 100
 
 
 def free_base_port():
-    for base in range(20000, 60000, 37):
+    offsets = [index + shift for shift in (0, API_PORT_OFFSET) for index in range(len(NODE_IDS))]
+    for base in range(20000, 60000, 211):
         try:
-            for offset in range(len(NODE_IDS)):
+            for offset in offsets:
                 with socket.socket() as probe:
                     probe.bind(("127.0.0.1", base + offset))
         except OSError:
             continue
         return base
-    pytest.fail("no three free ports in a row")
+    pytest.fail("no free block of ports")
 
 
 class NodeProcess:
-    def __init__(self, node_id, base_port):
+    def __init__(self, node_id, base_port, data_dir):
         self.node_id = node_id
         self.lines = []
         self.process = subprocess.Popen(
-            [sys.executable, str(SCRIPT), node_id, str(base_port)],
+            [sys.executable, str(SCRIPT), node_id, str(base_port), str(data_dir)],
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -87,10 +89,11 @@ def is_stable(nodes):
 
 
 @pytest.fixture
-def cluster():
+def cluster(tmp_path):
     base_port = free_base_port()
-    nodes = {node_id: NodeProcess(node_id, base_port) for node_id in NODE_IDS}
+    nodes = {node_id: NodeProcess(node_id, base_port, tmp_path) for node_id in NODE_IDS}
     nodes["base_port"] = base_port
+    nodes["data_dir"] = tmp_path
     yield nodes
     for node in nodes.values():
         if isinstance(node, NodeProcess):
@@ -157,27 +160,44 @@ def test_a_restarted_node_rejoins_as_a_follower(cluster):
     nodes = running(cluster)
     wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
     [old_leader] = leaders(nodes)
+    old_term = old_leader.state()[1]
     old_leader.kill()
     survivors = [node for node in nodes if node is not old_leader]
     wait_for(lambda: is_stable(survivors), "a new leader after the kill", survivors)
     [new_leader] = leaders(survivors)
     new_term = new_leader.state()[1]
 
-    restarted = NodeProcess(old_leader.node_id, cluster["base_port"])
+    restarted = NodeProcess(old_leader.node_id, cluster["base_port"], cluster["data_dir"])
     cluster[old_leader.node_id] = restarted
     everyone = survivors + [restarted]
     wait_for(lambda: is_stable(everyone), "the restarted node to rejoin", everyone)
-    assert restarted.states()[0] == ("follower", 0)
+    assert restarted.states()[0] == ("follower", old_term)
     assert restarted.state() == ("follower", new_term)
     assert leaders(everyone) == [new_leader]
 
 
-def test_an_unknown_node_id_exits_with_an_error():
+def test_an_unknown_node_id_exits_with_an_error(tmp_path):
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "zzz", str(free_base_port())],
+        [sys.executable, str(SCRIPT), "zzz", str(free_base_port()), str(tmp_path)],
         cwd=REPO,
         capture_output=True,
         text=True,
         timeout=WAIT,
     )
     assert result.returncode != 0
+
+
+def test_each_node_keeps_its_files_in_its_own_folder_under_the_given_data_directory(cluster):
+    nodes = running(cluster)
+    wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
+    folders = sorted(path.name for path in cluster["data_dir"].iterdir())
+    assert folders == sorted(NODE_IDS)
+
+
+def test_a_cluster_does_not_touch_the_default_data_directory(cluster):
+    nodes = running(cluster)
+    default = REPO / "data"
+    before = sorted(str(path) for path in default.rglob("*")) if default.exists() else None
+    wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
+    after = sorted(str(path) for path in default.rglob("*")) if default.exists() else None
+    assert after == before

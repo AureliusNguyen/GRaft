@@ -229,4 +229,15 @@ class RaftNode:
             # missing: we don't have an entry at index, meaning the index is past the end of our log
             if index > self.log.last_index:
                 self.log.append(entry)
-                            
+    
+    def restore(self, state):
+        self.current_term = state.current_term
+        self.voted_for = state.voted_for
+        self.log = Log()
+        
+        for entry in state.entries:
+            self.log.append(entry)
+            
+        self.log.mark_saved()
+        
+    

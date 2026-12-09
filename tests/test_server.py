@@ -4,10 +4,11 @@ import random
 
 from graft.log import Log, LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode
+from graft.node import RaftNode, Role
 from graft.server import Server
 from graft.store.base import Store
 from graft.transport.base import Transport
+from tests.fakes import FakePersistence
 
 
 class FakeTransport(Transport):
@@ -31,9 +32,15 @@ class FakeTransport(Transport):
 class FakeNode:
     def __init__(self, journal, commands=(), commit_index=0, commit_on_handle=None):
         self.journal = journal
+        self.node_id = "a"
+        self.role = Role.FOLLOWER
+        self.current_term = 0
+        self.voted_for = None
+        self.leader_id = None
         self.log = Log()
         for command in commands:
             self.log.append(LogEntry(1, command))
+        self.log.mark_saved()
         self.commit_index = commit_index
         self.commit_on_handle = commit_on_handle
 
@@ -71,20 +78,22 @@ def make_server(arriving=(), already_applied=0, **node_options):
     transport = FakeTransport(journal, arriving)
     node = FakeNode(journal, **node_options)
     store = FakeStore(journal, already_applied)
-    return Server(node, transport, store), transport, journal
+    return Server(node, transport, store, FakePersistence()), transport, journal
 
 
 def applied(journal):
     return [entry[1:] for entry in journal if entry[0] == "apply"]
 
 
-def test_server_exposes_its_node_transport_and_store():
+def test_server_exposes_its_node_transport_store_and_persistence():
     journal = []
     node, transport, store = FakeNode(journal), FakeTransport(journal), FakeStore(journal)
-    server = Server(node, transport, store)
+    persistence = FakePersistence()
+    server = Server(node, transport, store, persistence)
     assert server.node is node
     assert server.transport is transport
     assert server.store is store
+    assert server.persistence is persistence
 
 
 def test_creating_a_server_does_nothing_yet():
@@ -207,7 +216,7 @@ def make_real_server(journal, arriving=()):
     node = RaftNode(
         node_id="a", peers=["b", "c"], election_timeout=10, heartbeat_interval=3, rng=random.Random(0)
     )
-    return Server(node, transport, FakeStore(journal)), transport
+    return Server(node, transport, FakeStore(journal), FakePersistence()), transport
 
 
 def test_a_real_node_answers_a_vote_request_through_the_server():

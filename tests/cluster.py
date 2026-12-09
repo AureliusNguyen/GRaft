@@ -1,8 +1,10 @@
 """Runs several Raft nodes in one process on a fake clock and network, checking safety rules after every step."""
 
 import random
+from pathlib import Path
 
 from graft.node import RaftNode, Role
+from graft.persistence.sqlite import SQLitePersistence
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.memory import MemoryNetwork
@@ -13,7 +15,7 @@ FULL_COMMIT_CHECK_EVERY = 20
 
 
 class Cluster:
-    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1):
+    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None):
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
         self.nodes = {
             node_id: RaftNode(
@@ -26,8 +28,12 @@ class Cluster:
             for node_id in node_ids
         }
         self.stores = {node_id: MemoryStore() for node_id in node_ids}
+        self.folder = folder
+        self.persistences = {node_id: SQLitePersistence(self.raft_file(node_id)) for node_id in node_ids}
         self.servers = {
-            node_id: Server(node, self.network.transport_for(node_id), self.stores[node_id])
+            node_id: Server(
+                node, self.network.transport_for(node_id), self.stores[node_id], self.persistences[node_id]
+            )
             for node_id, node in self.nodes.items()
         }
         self.stopped = set()
@@ -40,6 +46,9 @@ class Cluster:
         self.steps = 0
         self.data_after = {}
         self.applied_seen = {node_id: 0 for node_id in node_ids}
+
+    def raft_file(self, node_id):
+        return ":memory:" if self.folder is None else Path(self.folder) / f"{node_id}.db"
 
     def step(self):
         self.steps += 1

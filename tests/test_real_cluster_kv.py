@@ -1,0 +1,165 @@
+"""Three separate processes serve a replicated key-value store over HTTP and keep its data when the leader is killed."""
+
+import http.client
+import json
+import time
+
+import pytest
+
+from tests.test_real_processes import (
+    API_PORT_OFFSET,
+    NODE_IDS,
+    NodeProcess,
+    free_base_port,
+    is_stable,
+    leaders,
+    wait_for,
+)
+
+HOST = "127.0.0.1"
+
+
+class KvCluster:
+    def __init__(self, data_dir):
+        self.base_port = free_base_port()
+        self.data_dir = data_dir
+        self.nodes = {node_id: NodeProcess(node_id, self.base_port, data_dir) for node_id in NODE_IDS}
+
+    def running(self):
+        return [node for node in self.nodes.values() if node.process.poll() is None]
+
+    def api_port(self, node_id):
+        return self.base_port + API_PORT_OFFSET + NODE_IDS.index(node_id)
+
+    def request(self, node_id, method, path, body=None):
+        connection = http.client.HTTPConnection(HOST, self.api_port(node_id), timeout=10)
+        connection.request(method, path, body=body)
+        response = connection.getresponse()
+        text = response.read().decode()
+        connection.close()
+        return response.status, json.loads(text), dict(response.getheaders())
+
+    def put(self, node_id, key, value):
+        return self.request(node_id, "PUT", f"/kv/{key}", json.dumps(value))
+
+    def get(self, node_id, key):
+        return self.request(node_id, "GET", f"/kv/{key}")
+
+    def status(self, node_id):
+        try:
+            return self.request(node_id, "GET", "/status")[1]
+        except OSError:
+            return None
+
+    def wait_until_stable(self):
+        nodes = self.running()
+        wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
+        [leader] = leaders(nodes)
+        wait_for(
+            lambda: all((self.status(node.node_id) or {}).get("leader") == leader.node_id for node in nodes),
+            "every node to name the leader",
+            nodes,
+        )
+        return leader.node_id
+
+    def wait_until_applied(self, index):
+        nodes = self.running()
+        wait_for(
+            lambda: all((self.status(node.node_id) or {}).get("last_applied", 0) >= index for node in nodes),
+            f"every node to apply index {index}",
+            nodes,
+        )
+
+    def kill_all(self):
+        for node in self.nodes.values():
+            node.kill()
+
+
+@pytest.fixture
+def cluster(tmp_path):
+    started = KvCluster(tmp_path)
+    yield started
+    started.kill_all()
+
+
+def followers_of(leader):
+    return [node_id for node_id in NODE_IDS if node_id != leader]
+
+
+def test_a_value_written_to_the_leader_can_be_read_back(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "x", "1")[:2] == (200, {"ok": True, "value": "1"})
+    assert cluster.get(leader, "x")[:2] == (200, {"ok": True, "value": "1"})
+
+
+def test_every_node_reports_its_state(cluster):
+    leader = cluster.wait_until_stable()
+    cluster.put(leader, "x", "1")
+    cluster.wait_until_applied(1)
+    for node_id in NODE_IDS:
+        status = cluster.status(node_id)
+        assert status["node_id"] == node_id
+        assert status["leader"] == leader
+        assert status["role"] == ("leader" if node_id == leader else "follower")
+        assert status["last_index"] >= 1 and status["commit_index"] >= 1
+
+
+def test_a_follower_sends_the_client_to_the_leader(cluster):
+    leader = cluster.wait_until_stable()
+    follower = followers_of(leader)[0]
+    status, body, headers = cluster.put(follower, "x", "1")
+    assert status == 307
+    assert body == {"ok": False, "error": "not_leader", "leader": leader}
+    assert headers["Location"] == f"http://{HOST}:{cluster.api_port(leader)}/kv/x"
+    assert cluster.get(leader, "x")[1] == {"ok": True, "value": None}
+
+
+def test_a_write_reaches_the_store_of_every_node(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(5):
+        assert cluster.put(leader, f"key{number}", number)[0] == 200
+    cluster.wait_until_applied(5)
+    for node_id in NODE_IDS:
+        assert cluster.status(node_id)["last_applied"] >= 5
+
+
+def test_data_survives_when_the_leader_is_killed(cluster):
+    old_leader = cluster.wait_until_stable()
+    assert cluster.put(old_leader, "x", "before")[0] == 200
+    cluster.wait_until_applied(1)
+
+    cluster.nodes[old_leader].kill()
+    new_leader = cluster.wait_until_stable()
+    assert new_leader != old_leader
+    assert cluster.get(new_leader, "x")[:2] == (200, {"ok": True, "value": "before"})
+    assert cluster.put(new_leader, "y", "after")[0] == 200
+    assert cluster.get(new_leader, "y")[1] == {"ok": True, "value": "after"}
+
+
+def test_a_restarted_node_catches_up_with_the_data(cluster):
+    old_leader = cluster.wait_until_stable()
+    cluster.put(old_leader, "x", "1")
+    cluster.nodes[old_leader].kill()
+    new_leader = cluster.wait_until_stable()
+    cluster.put(new_leader, "y", "2")
+    newest = cluster.status(new_leader)["last_index"]
+
+    cluster.nodes[old_leader] = NodeProcess(old_leader, cluster.base_port, cluster.data_dir)
+    cluster.wait_until_stable()
+    cluster.wait_until_applied(newest)
+    status = cluster.status(old_leader)
+    assert status["role"] == "follower"
+    assert status["last_applied"] >= newest
+
+
+def test_writes_keep_working_through_a_leader_change(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(3):
+        assert cluster.put(leader, f"before{number}", number)[0] == 200
+    cluster.nodes[leader].kill()
+    leader = cluster.wait_until_stable()
+    for number in range(3):
+        assert cluster.put(leader, f"after{number}", number)[0] == 200
+    for number in range(3):
+        assert cluster.get(leader, f"before{number}")[1] == {"ok": True, "value": number}
+        assert cluster.get(leader, f"after{number}")[1] == {"ok": True, "value": number}

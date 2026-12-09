@@ -20,16 +20,21 @@ from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from graft.transport.http_json import HttpJsonTransport
 from graft.transport.json_serde import serialize
+from tests.fakes import FakePersistence
 
 HOST = "127.0.0.1"
 WAIT = 3.0
 FAST = 0.2
 
 
-def free_port():
-    with socket.socket() as probe:
+def free_addresses():
+    probes = [socket.socket() for _ in range(3)]
+    for probe in probes:
         probe.bind((HOST, 0))
-        return probe.getsockname()[1]
+    addresses = {node_id: (HOST, probe.getsockname()[1]) for node_id, probe in zip(("a", "b", "c"), probes)}
+    for probe in probes:
+        probe.close()
+    return addresses
 
 
 def wait_for(condition, timeout=WAIT):
@@ -62,7 +67,7 @@ def heartbeat(sender, receiver, term=1):
 
 @pytest.fixture
 def addresses():
-    return {node_id: (HOST, free_port()) for node_id in ("a", "b", "c")}
+    return free_addresses()
 
 
 @pytest.fixture
@@ -291,7 +296,7 @@ def make_real_cluster(addresses, seed):
             heartbeat_interval=3,
             rng=random.Random(f"{seed}/{node_id}"),
         )
-        servers[node_id] = Server(node, HttpJsonTransport(node_id, addresses), MemoryStore())
+        servers[node_id] = Server(node, HttpJsonTransport(node_id, addresses), MemoryStore(), FakePersistence())
         servers[node_id].transport.start()
     return servers
 
