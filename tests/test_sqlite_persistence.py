@@ -263,3 +263,77 @@ def test_a_process_killed_while_saving_never_leaves_half_a_save(tmp_path):
             assert state.entries == tuple(LogEntry(term, term) for _ in range(20)), (
                 f"term {term} was saved with entries of terms {sorted({entry.term for entry in state.entries})}"
             )
+
+
+def test_create_makes_a_new_file_holding_the_empty_state(path):
+    persistence = SQLitePersistence.create(path)
+    assert isinstance(persistence, SQLitePersistence)
+    assert path.exists()
+    assert persistence.load() == SavedState(0, None, ())
+    persistence.save(1, "a", 1, entries(1))
+    persistence.close()
+    assert reopened_state(path) == SavedState(1, "a", entries(1))
+
+
+def test_create_takes_the_path_as_text(tmp_path):
+    SQLitePersistence.create(str(tmp_path / "text.db")).close()
+    assert (tmp_path / "text.db").exists()
+
+
+def test_create_refuses_a_file_that_already_exists_and_leaves_it_alone(path):
+    first = SQLitePersistence.create(path)
+    first.save(4, "b", 1, entries(1, 4))
+    first.close()
+    with pytest.raises(FileExistsError):
+        SQLitePersistence.create(path)
+    assert reopened_state(path) == SavedState(4, "b", entries(1, 4))
+
+
+def test_create_refuses_even_an_empty_file(path):
+    path.write_bytes(b"")
+    with pytest.raises(FileExistsError):
+        SQLitePersistence.create(path)
+    assert path.read_bytes() == b""
+
+
+def test_open_gives_back_what_was_saved(path):
+    first = SQLitePersistence.create(path)
+    first.save(3, "c", 1, entries(1, 3))
+    first.close()
+    opened = SQLitePersistence.open(path)
+    assert isinstance(opened, SQLitePersistence)
+    assert opened.load() == SavedState(3, "c", entries(1, 3))
+    opened.save(3, "c", 3, entries(3, start=3))
+    opened.close()
+    assert len(reopened_state(path).entries) == 3
+
+
+def test_open_takes_the_path_as_text(path):
+    SQLitePersistence.create(path).close()
+    opened = SQLitePersistence.open(str(path))
+    assert opened.load() == SavedState(0, None, ())
+    opened.close()
+
+
+def test_open_refuses_a_missing_file_and_does_not_create_it(path):
+    with pytest.raises(FileNotFoundError):
+        SQLitePersistence.open(path)
+    assert not path.exists()
+    assert list(path.parent.iterdir()) == []
+
+
+def test_open_refuses_a_file_in_a_missing_folder_and_creates_nothing(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        SQLitePersistence.open(tmp_path / "gone" / "raft.db")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_can_be_created_once_and_opened_many_times(path):
+    SQLitePersistence.create(path).close()
+    for round_number in range(1, 5):
+        opened = SQLitePersistence.open(path)
+        assert opened.load().current_term == round_number - 1
+        opened.save(round_number, None)
+        opened.close()
+    with pytest.raises(FileExistsError):
+        SQLitePersistence.create(path)

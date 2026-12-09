@@ -6,7 +6,37 @@ from urllib.parse import unquote
 
 POLL_SECONDS = 0.02
 OPERATIONS = {"GET": "get", "PUT": "set", "DELETE": "delete"}
+MAX_BODY_BYTES = 10**6
+MAX_NESTING_DEPTH = 32
 
+def refuse_constant(name):
+    raise ValueError(f"{name} is not a real number")
+
+def depth_of(value):
+    deepest = 0
+    waiting = [(value, 0)]
+    
+    while waiting:
+        item, depth = waiting.pop()
+        
+        if isinstance(item, dict):
+            waiting.extend((child, depth + 1) for child in item.values())
+            depth += 1
+        elif isinstance(item, list):
+            waiting.extend((child, depth + 1) for child in item)
+            depth += 1
+            
+        deepest = max(deepest, depth)
+        
+    return deepest
+
+def parse_value(body):
+    value = json.loads(body, parse_constant=refuse_constant)
+    
+    if depth_of(value) > MAX_NESTING_DEPTH:
+        raise ValueError("the value is nested too deep")
+    
+    return value
 
 class ClientApi:
     def __init__(self, server, node_id, addresses, timeout_seconds=5.0):
@@ -38,8 +68,8 @@ class ClientApi:
 
         if method == "PUT":
             try:
-                command["value"] = json.loads(body)
-            except ValueError:
+                command["value"] = parse_value(body)
+            except (ValueError, RecursionError):
                 return 400, {"ok": False, "error": "the body must be JSON"}, {}
             
         return self.run(command, path)
@@ -69,8 +99,9 @@ class ClientApi:
 
         class Handler(BaseHTTPRequestHandler):
             def handle_any(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-                status, answer, headers = api.respond(self.command, self.path, body)
+                body, refusal = self.read_body()
+                status, answer, headers = refusal or api.respond(self.command, self.path, body)
+                self.close_connection = True
                 payload = json.dumps(answer).encode()
 
                 self.send_response(status)
@@ -85,5 +116,24 @@ class ClientApi:
 
             def log_message(self, *args):
                 pass
+            
+            def read_body(self):
+                try:
+                    length = int(self.headers.get("Content-Length", 0))
+                except ValueError:
+                    length = -1
+                    
+                if length < 0:
+                    return None, (400, {"ok": False, "error": "bad Content-Length"}, {})
 
+                if length > MAX_BODY_BYTES:
+                    return None, (413, {"ok": False, "error": "the body too large"}, {})
+
+                try:
+                    return self.rfile.read(length).decode(), None
+                except Exception as e:
+                    return None, (400, {"ok": False, "error": "the body must be UTF-8 text"}, {})
+            
         return Handler
+    
+    

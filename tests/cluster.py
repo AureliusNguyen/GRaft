@@ -1,12 +1,14 @@
-"""Runs several Raft nodes in one process on a fake clock and network, checking safety rules after every step."""
+"""Runs several Raft nodes in one process on a fake clock and network, with crashes and restarts, checking safety rules after every step."""
 
 import random
 from pathlib import Path
 
 from graft.node import RaftNode, Role
+from graft.persistence.base import SavedState
 from graft.persistence.sqlite import SQLitePersistence
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
+from graft.transport.base import Transport
 from graft.transport.memory import MemoryNetwork
 
 ELECTION_TIMEOUT = 10
@@ -14,28 +16,40 @@ HEARTBEAT_INTERVAL = 3
 FULL_COMMIT_CHECK_EVERY = 20
 
 
+class NodeCrashed(Exception):
+    pass
+
+
+class WatchedTransport(Transport):
+    def __init__(self, inner, after_send):
+        self.inner = inner
+        self.after_send = after_send
+
+    def send(self, message):
+        self.inner.send(message)
+        self.after_send()
+
+    def receive(self):
+        return self.inner.receive()
+
+
+def state_of(node):
+    return SavedState(node.current_term, node.voted_for, tuple(node.log.entries_from(1)))
+
+
 class Cluster:
     def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None):
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
-        self.nodes = {
-            node_id: RaftNode(
-                node_id=node_id,
-                peers=[other for other in node_ids if other != node_id],
-                election_timeout=ELECTION_TIMEOUT,
-                heartbeat_interval=HEARTBEAT_INTERVAL,
-                rng=random.Random(f"{seed}/{node_id}"),
-            )
-            for node_id in node_ids
-        }
-        self.stores = {node_id: MemoryStore() for node_id in node_ids}
+        self.node_ids = tuple(node_ids)
+        self.seed = seed
         self.folder = folder
-        self.persistences = {node_id: SQLitePersistence(self.raft_file(node_id)) for node_id in node_ids}
-        self.servers = {
-            node_id: Server(
-                node, self.network.transport_for(node_id), self.stores[node_id], self.persistences[node_id]
-            )
-            for node_id, node in self.nodes.items()
-        }
+        self.restarts = {node_id: 0 for node_id in node_ids}
+        self.sends_until_crash = {}
+        self.crashed = set()
+        self.nodes, self.persistences, self.servers = {}, {}, {}
+        self.stores = {node_id: MemoryStore() for node_id in node_ids}
+        for node_id in node_ids:
+            self.build(node_id)
         self.stopped = set()
         self.leader_of_term = {}
         self.highest_term_seen = {node_id: 0 for node_id in node_ids}
@@ -43,6 +57,7 @@ class Cluster:
         self.log_of_leader = {}
         self.committed = {}
         self.commit_seen = {node_id: 0 for node_id in node_ids}
+        self.highest_commit = {node_id: 0 for node_id in node_ids}
         self.steps = 0
         self.data_after = {}
         self.applied_seen = {node_id: 0 for node_id in node_ids}
@@ -50,15 +65,95 @@ class Cluster:
     def raft_file(self, node_id):
         return ":memory:" if self.folder is None else Path(self.folder) / f"{node_id}.db"
 
+    def build(self, node_id):
+        restarts = self.restarts[node_id]
+        rng_name = f"{self.seed}/{node_id}" if restarts == 0 else f"{self.seed}/{node_id}/{restarts}"
+        node = RaftNode(
+            node_id=node_id,
+            peers=[other for other in self.node_ids if other != node_id],
+            election_timeout=ELECTION_TIMEOUT,
+            heartbeat_interval=HEARTBEAT_INTERVAL,
+            rng=random.Random(rng_name),
+        )
+        persistence = SQLitePersistence(self.raft_file(node_id))
+        saved = persistence.load()
+        node.restore(saved)
+        assert state_of(node) == saved, f"{node_id} was restored as {state_of(node)} from a file holding {saved}"
+        transport = WatchedTransport(self.network.transport_for(node_id), lambda: self.after_send(node_id))
+        self.nodes[node_id] = node
+        self.persistences[node_id] = persistence
+        self.servers[node_id] = Server(node, transport, self.stores[node_id], persistence)
+
+    def after_send(self, node_id):
+        if node_id not in self.sends_until_crash:
+            return
+        self.sends_until_crash[node_id] -= 1
+        if self.sends_until_crash[node_id] <= 0:
+            del self.sends_until_crash[node_id]
+            raise NodeCrashed(node_id)
+
     def step(self):
         self.steps += 1
         self.network.advance()
-        for node_id, server in self.servers.items():
+        for node_id in self.node_ids:
+            server = self.servers[node_id]
             if node_id in self.stopped:
                 server.transport.receive()
-            else:
+                continue
+            try:
                 server.step()
+            except NodeCrashed:
+                self.crash(node_id, during_a_send=True)
         self.check_safety()
+
+    def crash_after_sends(self, node_id, count):
+        assert self.folder is not None, "a cluster without a folder cannot crash nodes"
+        self.sends_until_crash[node_id] = count
+
+    def crash(self, node_id, during_a_send=False):
+        assert self.folder is not None, "a cluster without a folder cannot crash nodes"
+        assert node_id not in self.crashed, f"{node_id} is already crashed"
+        self.sends_until_crash.pop(node_id, None)
+        self.persistences[node_id].close()
+        self.stopped.add(node_id)
+        self.crashed.add(node_id)
+        self.check_the_file_holds_what_the_node_promised(node_id, during_a_send)
+
+    def restart(self, node_id, keep_store=False):
+        assert node_id in self.crashed, f"{node_id} is not crashed"
+        self.restarts[node_id] += 1
+        if not keep_store:
+            self.stores[node_id] = MemoryStore()
+            self.applied_seen[node_id] = 0
+        self.commit_seen[node_id] = 0
+        self.build(node_id)
+        self.crashed.discard(node_id)
+        self.stopped.discard(node_id)
+
+    def saved_state(self, node_id):
+        if node_id not in self.crashed:
+            return self.persistences[node_id].load()
+        reader = SQLitePersistence(self.raft_file(node_id))
+        saved = reader.load()
+        reader.close()
+        return saved
+
+    def check_the_file_holds_what_the_node_promised(self, node_id, during_a_send):
+        node, saved = self.nodes[node_id], self.saved_state(node_id)
+        held = state_of(node)
+        assert (saved.current_term, saved.voted_for) == (held.current_term, held.voted_for), (
+            f"{node_id} crashed in term {held.current_term} with vote {held.voted_for}, "
+            f"but its file holds term {saved.current_term} with vote {saved.voted_for}"
+        )
+        unsaved_from = node.log.unsaved_from
+        must_hold = held.entries if during_a_send or unsaved_from is None else held.entries[: unsaved_from - 1]
+        assert saved.entries[: len(must_hold)] == must_hold and len(saved.entries) <= len(held.entries), (
+            f"{node_id} crashed holding {held.entries} but its file holds {saved.entries}"
+        )
+        for index in range(1, self.highest_commit[node_id] + 1):
+            assert index <= len(saved.entries) and saved.entries[index - 1] == self.committed[index], (
+                f"{node_id} had committed index {index} as {self.committed[index]}, but its file does not hold it"
+            )
 
     def run(self, steps):
         for _ in range(steps):
@@ -75,6 +170,7 @@ class Cluster:
         self.stopped.add(node_id)
 
     def start(self, node_id):
+        assert node_id not in self.crashed, f"{node_id} is crashed, restart it instead"
         self.stopped.discard(node_id)
 
     def partition(self, *groups):
@@ -219,12 +315,13 @@ class Cluster:
                 f"index {index} was committed as {agreed} but {node_id} holds {entry} there"
             )
         self.commit_seen[node_id] = commit
+        self.highest_commit[node_id] = max(self.highest_commit[node_id], commit)
 
     def check_stores_agree(self, node_id, node):
         store = self.stores[node_id]
         applied = store.last_applied
-        assert applied <= node.commit_index, (
-            f"{node_id} applied index {applied} but has only committed {node.commit_index}"
+        assert applied <= self.highest_commit[node_id], (
+            f"{node_id} applied index {applied} but has only committed {self.highest_commit[node_id]}"
         )
         assert applied >= self.applied_seen[node_id], (
             f"{node_id} went back from applied index {self.applied_seen[node_id]} to {applied}"

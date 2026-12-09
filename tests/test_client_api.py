@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from graft.api import ClientApi
+from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, ClientApi
 from graft.messages import AppendEntries, RequestVoteResponse
 from graft.node import RaftNode, Role
 from graft.server import Server
@@ -320,3 +320,118 @@ def test_stop_frees_the_port(started):
     again = ClientApi(first.server, "a", first.addresses)
     again.start()
     again.stop()
+
+
+def raw_request(port, method, path, headers, body=b""):
+    head = f"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\n" + "".join(f"{name}: {value}\r\n" for name, value in headers)
+    with socket.create_connection((HOST, port), timeout=3) as connection:
+        connection.sendall(head.encode() + b"\r\n" + body)
+        received = b""
+        while chunk := connection.recv(65536):
+            received += chunk
+    top, _, payload = received.partition(b"\r\n\r\n")
+    return int(top.split()[1]), json.loads(payload)
+
+
+def nested(depth, innermost=1, wrap=lambda value: [value]):
+    value = innermost
+    for _ in range(depth):
+        value = wrap(value)
+    return value
+
+
+def assert_refused_and_still_working(leader, status, answer, expected_status):
+    assert status == expected_status
+    assert answer["ok"] is False and isinstance(answer["error"], str)
+    assert leader.server.node.log.last_index == 0
+    assert leader.server.store.snapshot() == {}
+    assert leader.request("GET", "/status")[0] == 200
+    assert leader.put("after", "fine")[:2] == (200, {"ok": True, "value": "fine"})
+
+
+def test_the_limits_are_sensible():
+    assert 1_000 <= MAX_BODY_BYTES <= 10_000_000
+    assert 4 <= MAX_NESTING_DEPTH <= 100
+
+
+def test_a_body_exactly_at_the_size_limit_is_accepted(leader):
+    value = "a" * (MAX_BODY_BYTES - 2)
+    status, body, _ = leader.put("big", value)
+    assert status == 200
+    assert leader.server.store.snapshot() == {"big": value}
+
+
+@pytest.mark.parametrize("declared", [MAX_BODY_BYTES + 1, 10 * MAX_BODY_BYTES, 10**15])
+@pytest.mark.parametrize("method", ["PUT", "GET", "DELETE"])
+def test_a_body_declared_larger_than_the_limit_is_refused_without_reading_it(leader, method, declared):
+    began = time.monotonic()
+    status, answer = raw_request(leader.port, method, "/kv/x", [("Content-Length", declared)])
+    assert time.monotonic() - began < 2.0
+    assert_refused_and_still_working(leader, status, answer, 413)
+
+
+@pytest.mark.parametrize("declared", ["abc", "-1", "-999999", "1.5", ""])
+def test_a_body_length_that_is_not_a_whole_number_is_refused(leader, declared):
+    began = time.monotonic()
+    status, answer = raw_request(leader.port, "PUT", "/kv/x", [("Content-Length", declared)], b"1")
+    assert time.monotonic() - began < 2.0
+    assert_refused_and_still_working(leader, status, answer, 400)
+
+
+@pytest.mark.parametrize("body", [b'"\xff\xfe"', b"\x80", b'{"a": "\xc3\x28"}'])
+def test_a_body_that_is_not_text_is_refused(leader, body):
+    status, answer = raw_request(leader.port, "PUT", "/kv/x", [("Content-Length", len(body))], body)
+    assert_refused_and_still_working(leader, status, answer, 400)
+
+
+@pytest.mark.parametrize(
+    "body", ["NaN", "Infinity", "-Infinity", "[1, NaN]", '{"a": Infinity}', '{"a": [{"b": -Infinity}]}']
+)
+def test_a_number_that_is_not_a_real_number_is_refused(leader, body):
+    status, answer, _ = leader.request("PUT", "/kv/x", body)
+    assert_refused_and_still_working(leader, status, answer, 400)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        nested(MAX_NESTING_DEPTH),
+        nested(MAX_NESTING_DEPTH, wrap=lambda value: {"k": value}),
+        nested(MAX_NESTING_DEPTH - 1, innermost=[]),
+        nested(MAX_NESTING_DEPTH - 1, innermost={}),
+        nested(MAX_NESTING_DEPTH // 2, wrap=lambda value: {"k": [value]}),
+        [nested(MAX_NESTING_DEPTH - 1), nested(3), "flat"],
+        list(range(5000)),
+        {f"key{number}": [number] for number in range(2000)},
+    ],
+)
+def test_a_value_nested_up_to_the_limit_is_accepted(leader, value):
+    status, body, _ = leader.put("x", value)
+    assert status == 200
+    assert leader.server.store.snapshot() == {"x": value}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        nested(MAX_NESTING_DEPTH + 1),
+        nested(MAX_NESTING_DEPTH + 1, wrap=lambda value: {"k": value}),
+        nested(MAX_NESTING_DEPTH, innermost=[]),
+        nested(MAX_NESTING_DEPTH, innermost={}),
+        nested(MAX_NESTING_DEPTH // 2 + 1, wrap=lambda value: {"k": [value]}),
+        [1, 2, nested(MAX_NESTING_DEPTH)],
+        {"shallow": 1, "deep": nested(MAX_NESTING_DEPTH)},
+        nested(500),
+    ],
+)
+def test_a_value_nested_deeper_than_the_limit_is_refused(leader, value):
+    status, answer, _ = leader.request("PUT", "/kv/x", json.dumps(value))
+    assert_refused_and_still_working(leader, status, answer, 400)
+
+
+@pytest.mark.parametrize("opening, closing", [("[", "]"), ('{"k":', "}")])
+def test_a_value_nested_far_too_deep_to_parse_is_refused(leader, opening, closing):
+    body = opening * 50_000 + "1" + closing * 50_000
+    assert len(body) <= MAX_BODY_BYTES
+    status, answer, _ = leader.request("PUT", "/kv/x", body)
+    assert_refused_and_still_working(leader, status, answer, 400)

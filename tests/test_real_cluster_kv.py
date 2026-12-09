@@ -1,7 +1,8 @@
-"""Three separate processes serve a replicated key-value store over HTTP and keep its data when the leader is killed."""
+"""Three separate processes serve a replicated key-value store over HTTP and keep its data when nodes are killed, all at once included."""
 
 import http.client
 import json
+import shutil
 import time
 
 import pytest
@@ -11,6 +12,8 @@ from tests.test_real_processes import (
     NODE_IDS,
     NodeProcess,
     free_base_port,
+    create_all,
+    run_script,
     is_stable,
     leaders,
     wait_for,
@@ -23,6 +26,7 @@ class KvCluster:
     def __init__(self, data_dir):
         self.base_port = free_base_port()
         self.data_dir = data_dir
+        create_all(data_dir)
         self.nodes = {node_id: NodeProcess(node_id, self.base_port, data_dir) for node_id in NODE_IDS}
 
     def running(self):
@@ -73,6 +77,23 @@ class KvCluster:
     def kill_all(self):
         for node in self.nodes.values():
             node.kill()
+
+    def start(self, node_id):
+        self.nodes[node_id] = NodeProcess(node_id, self.base_port, self.data_dir)
+
+    def restart_all(self):
+        self.kill_all()
+        for node_id in NODE_IDS:
+            self.start(node_id)
+
+    def wait_for_status(self):
+        nodes = self.running()
+        wait_for(lambda: all(self.status(node.node_id) for node in nodes), "every node to answer /status", nodes)
+        return {node.node_id: self.status(node.node_id) for node in nodes}
+
+    def database_files(self, node_id):
+        folder = self.data_dir / node_id
+        return {path.name: path.stat().st_ino for path in folder.iterdir() if path.suffix == ".db"}
 
 
 @pytest.fixture
@@ -144,7 +165,7 @@ def test_a_restarted_node_catches_up_with_the_data(cluster):
     cluster.put(new_leader, "y", "2")
     newest = cluster.status(new_leader)["last_index"]
 
-    cluster.nodes[old_leader] = NodeProcess(old_leader, cluster.base_port, cluster.data_dir)
+    cluster.start(old_leader)
     cluster.wait_until_stable()
     cluster.wait_until_applied(newest)
     status = cluster.status(old_leader)
@@ -163,3 +184,104 @@ def test_writes_keep_working_through_a_leader_change(cluster):
     for number in range(3):
         assert cluster.get(leader, f"before{number}")[1] == {"ok": True, "value": number}
         assert cluster.get(leader, f"after{number}")[1] == {"ok": True, "value": number}
+
+
+def test_acknowledged_writes_survive_killing_every_node(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(4):
+        assert cluster.put(leader, f"key{number}", number)[0] == 200
+    cluster.wait_until_applied(4)
+    old_term = cluster.status(leader)["term"]
+
+    cluster.restart_all()
+    leader = cluster.wait_until_stable()
+    assert cluster.status(leader)["term"] > old_term
+    for number in range(4):
+        assert cluster.get(leader, f"key{number}")[:2] == (200, {"ok": True, "value": number})
+
+
+def test_every_node_still_holds_its_log_right_after_a_full_restart(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(5):
+        assert cluster.put(leader, f"key{number}", number)[0] == 200
+    cluster.wait_until_applied(5)
+    terms = {node_id: cluster.status(node_id)["term"] for node_id in NODE_IDS}
+
+    cluster.restart_all()
+    for node_id, status in cluster.wait_for_status().items():
+        assert status["last_index"] == 5, f"{node_id} came back with {status['last_index']} entries"
+        assert status["term"] >= terms[node_id]
+
+
+def test_writes_continue_after_a_full_restart(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "before", "restart")[0] == 200
+    cluster.wait_until_applied(1)
+
+    cluster.restart_all()
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "after", "restart")[:2] == (200, {"ok": True, "value": "restart"})
+    assert cluster.get(leader, "before")[1] == {"ok": True, "value": "restart"}
+    newest = cluster.status(leader)["last_index"]
+    cluster.wait_until_applied(newest)
+    assert all(cluster.status(node_id)["last_applied"] >= newest for node_id in NODE_IDS)
+
+
+def test_data_survives_two_full_restarts_in_a_row(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "x", "first")[0] == 200
+    cluster.wait_until_applied(1)
+    cluster.restart_all()
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "y", "second")[0] == 200
+    cluster.wait_until_applied(cluster.status(leader)["last_index"])
+    cluster.restart_all()
+    leader = cluster.wait_until_stable()
+    assert cluster.get(leader, "x")[1] == {"ok": True, "value": "first"}
+    assert cluster.get(leader, "y")[1] == {"ok": True, "value": "second"}
+
+
+def test_a_restart_neither_deletes_nor_replaces_a_database_file(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "x", "1")[0] == 200
+    cluster.wait_until_applied(1)
+    cluster.kill_all()
+    before = {node_id: cluster.database_files(node_id) for node_id in NODE_IDS}
+    assert all("raft.db" in files for files in before.values())
+
+    for node_id in NODE_IDS:
+        cluster.start(node_id)
+    cluster.wait_until_stable()
+    assert {node_id: cluster.database_files(node_id) for node_id in NODE_IDS} == before
+
+
+def test_a_node_that_lost_only_its_store_rebuilds_it(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(3):
+        assert cluster.put(leader, f"key{number}", number)[0] == 200
+    cluster.wait_until_applied(3)
+    victim = followers_of(leader)[0]
+    cluster.nodes[victim].kill()
+    (cluster.data_dir / victim / "store.db").unlink(missing_ok=True)
+    assert cluster.put(leader, "later", "write")[0] == 200
+    newest = cluster.status(leader)["last_index"]
+
+    cluster.start(victim)
+    cluster.wait_until_stable()
+    cluster.wait_until_applied(newest)
+    assert cluster.status(victim)["last_applied"] >= newest
+
+
+def test_a_node_whose_folder_was_wiped_refuses_to_run_and_the_others_carry_on(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "x", "1")[0] == 200
+    cluster.wait_until_applied(1)
+    victim = followers_of(leader)[0]
+    cluster.nodes[victim].kill()
+    shutil.rmtree(cluster.data_dir / victim)
+
+    result = run_script("run", victim, cluster.base_port, cluster.data_dir)
+    assert result.returncode != 0
+    assert not (cluster.data_dir / victim).exists()
+    assert cluster.put(leader, "y", "2")[:2] == (200, {"ok": True, "value": "2"})
+    assert cluster.get(leader, "x")[1] == {"ok": True, "value": "1"}

@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from pathlib import Path
 
 from graft.log import LogEntry
 from graft.persistence.base import Persistence, SavedState
@@ -52,3 +53,17 @@ class SQLitePersistence(Persistence):
 
                 for index, entry in enumerate(entries, start=unsaved_from):
                     self.conn.execute("insert into entries values (?, ?, ?)", (index, entry.term, json.dumps(entry.command)))
+                    
+    @classmethod
+    def create(cls, path):
+        if Path(path).exists():
+            raise FileExistsError(f"{path} already exists")
+        
+        return cls(path)
+
+    @classmethod
+    def open(cls, path):
+        if not Path(path).exists():
+            raise FileNotFoundError(f"{path} does not exist")
+        
+        return cls(path)

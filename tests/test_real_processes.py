@@ -1,4 +1,4 @@
-"""Three separate processes elect a leader, replace it when it is killed, and take it back as a follower."""
+"""Three separate processes are created once, elect a leader, replace it when it is killed, and take it back as a follower."""
 
 import re
 import socket
@@ -36,7 +36,7 @@ class NodeProcess:
         self.node_id = node_id
         self.lines = []
         self.process = subprocess.Popen(
-            [sys.executable, str(SCRIPT), node_id, str(base_port), str(data_dir)],
+            [sys.executable, str(SCRIPT), "run", node_id, str(base_port), str(data_dir)],
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -59,6 +59,30 @@ class NodeProcess:
     def kill(self):
         self.process.kill()
         self.process.wait()
+
+
+def run_script(*arguments):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *[str(argument) for argument in arguments]],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=WAIT,
+    )
+
+
+def create_node(node_id, data_dir):
+    result = run_script("create", node_id, data_dir)
+    assert result.returncode == 0, f"create {node_id} failed: {result.stdout}{result.stderr}"
+
+
+def create_all(data_dir):
+    for node_id in NODE_IDS:
+        create_node(node_id, data_dir)
+
+
+def files_under(folder):
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
 
 
 def wait_for(condition, what, nodes):
@@ -91,6 +115,7 @@ def is_stable(nodes):
 @pytest.fixture
 def cluster(tmp_path):
     base_port = free_base_port()
+    create_all(tmp_path)
     nodes = {node_id: NodeProcess(node_id, base_port, tmp_path) for node_id in NODE_IDS}
     nodes["base_port"] = base_port
     nodes["data_dir"] = tmp_path
@@ -177,14 +202,60 @@ def test_a_restarted_node_rejoins_as_a_follower(cluster):
 
 
 def test_an_unknown_node_id_exits_with_an_error(tmp_path):
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "zzz", str(free_base_port()), str(tmp_path)],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        timeout=WAIT,
-    )
+    assert run_script("run", "zzz", free_base_port(), tmp_path).returncode != 0
+    assert run_script("create", "zzz", tmp_path).returncode != 0
+    assert files_under(tmp_path) == []
+
+
+def test_an_unknown_command_exits_with_an_error(tmp_path):
+    assert run_script("destroy", "a", tmp_path).returncode != 0
+    assert run_script("a", free_base_port(), tmp_path).returncode != 0
+    assert files_under(tmp_path) == []
+
+
+def test_create_makes_the_state_of_one_node_and_then_exits(tmp_path):
+    result = run_script("create", "b", tmp_path)
+    assert result.returncode == 0
+    assert [path.name for path in tmp_path.iterdir()] == ["b"]
+    assert (tmp_path / "b" / "raft.db").is_file()
+
+
+def test_create_refuses_a_node_that_already_has_state(tmp_path):
+    create_node("a", tmp_path)
+    before = (tmp_path / "a" / "raft.db").read_bytes()
+    result = run_script("create", "a", tmp_path)
     assert result.returncode != 0
+    assert (tmp_path / "a" / "raft.db").read_bytes() == before
+
+
+def test_create_refuses_a_folder_that_holds_leftovers(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "store.db").write_bytes(b"old data")
+    result = run_script("create", "a", tmp_path)
+    assert result.returncode != 0
+    assert files_under(tmp_path) == ["a", "a/store.db"]
+    assert (tmp_path / "a" / "store.db").read_bytes() == b"old data"
+
+
+def test_create_accepts_a_folder_that_exists_but_is_empty(tmp_path):
+    (tmp_path / "c").mkdir()
+    create_node("c", tmp_path)
+    assert (tmp_path / "c" / "raft.db").is_file()
+
+
+def test_run_refuses_a_node_that_was_never_created_and_creates_nothing(tmp_path):
+    result = run_script("run", "a", free_base_port(), tmp_path)
+    assert result.returncode != 0
+    assert "create" in (result.stdout + result.stderr)
+    assert files_under(tmp_path) == []
+
+
+def test_run_refuses_a_node_whose_folder_lost_its_state(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "store.db").write_bytes(b"old data")
+    result = run_script("run", "a", free_base_port(), tmp_path)
+    assert result.returncode != 0
+    assert files_under(tmp_path) == ["a", "a/store.db"]
 
 
 def test_each_node_keeps_its_files_in_its_own_folder_under_the_given_data_directory(cluster):
