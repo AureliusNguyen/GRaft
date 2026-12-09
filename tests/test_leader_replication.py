@@ -83,6 +83,10 @@ def confirm(node, sender, match_index, term=None):
     return respond(node, sender, True, match_index, term=term)
 
 
+def empty_entry(term):
+    return LogEntry(term, None)
+
+
 def stored(node):
     return node.log.entries_from(1)
 
@@ -94,14 +98,14 @@ def shape(message):
 def test_a_leader_appends_a_proposed_command_with_its_current_term():
     node = make_leader(term=3)
     node.propose("set x 1")
-    assert stored(node) == [LogEntry(3, "set x 1")]
+    assert stored(node) == [empty_entry(3), LogEntry(3, "set x 1")]
 
 
 def test_propose_returns_the_index_of_the_new_entry():
     node = make_leader(log_terms=(1, 1), term=2)
-    assert node.propose("first") == 3
-    assert node.propose("second") == 4
-    assert stored(node)[2:] == [LogEntry(2, "first"), LogEntry(2, "second")]
+    assert node.propose("first") == 4
+    assert node.propose("second") == 5
+    assert stored(node)[2:] == [empty_entry(2), LogEntry(2, "first"), LogEntry(2, "second")]
 
 
 def test_a_command_can_be_any_value():
@@ -109,7 +113,7 @@ def test_a_command_can_be_any_value():
     command = {"op": "set", "key": "x", "value": 1}
     node.propose(command)
     node.propose(None)
-    assert stored(node) == [LogEntry(1, command), LogEntry(1, None)]
+    assert stored(node) == [empty_entry(1), LogEntry(1, command), LogEntry(1, None)]
 
 
 def test_a_follower_does_not_accept_commands():
@@ -130,7 +134,7 @@ def test_a_former_leader_does_not_accept_commands():
     refuse(node, "b", term=5)
     assert node.role == Role.FOLLOWER
     assert node.propose("set x 1") is None
-    assert stored(node) == []
+    assert stored(node) == [empty_entry(1)]
 
 
 def test_proposing_does_not_change_role_term_or_vote():
@@ -144,7 +148,7 @@ def test_the_next_heartbeat_carries_a_proposed_command_to_every_follower():
     node.propose("new")
     sent = next_heartbeats(node)
     for peer in ("b", "c"):
-        assert shape(sent[peer]) == (2, 1, (LogEntry(2, "new"),))
+        assert shape(sent[peer]) == (2, 1, (empty_entry(2), LogEntry(2, "new")))
         assert sent[peer].term == 2
         assert sent[peer].sender == "a"
 
@@ -154,7 +158,7 @@ def test_several_commands_travel_together_in_order():
     for command in ("one", "two", "three"):
         node.propose(command)
     sent = next_heartbeats(node)
-    expected = (LogEntry(1, "one"), LogEntry(1, "two"), LogEntry(1, "three"))
+    expected = (empty_entry(1), LogEntry(1, "one"), LogEntry(1, "two"), LogEntry(1, "three"))
     assert shape(sent["b"]) == (0, 0, expected)
     assert shape(sent["c"]) == (0, 0, expected)
 
@@ -165,46 +169,46 @@ def test_entries_are_sent_as_a_tuple():
     assert type(next_heartbeats(node)["b"].entries) is tuple
 
 
-def test_a_new_leader_assumes_followers_have_its_whole_log():
+def test_a_new_leader_assumes_followers_have_everything_but_its_empty_entry():
     node = make_leader(log_terms=(1, 1, 2), term=3)
     sent = next_heartbeats(node)
-    assert shape(sent["b"]) == (3, 2, ())
-    assert shape(sent["c"]) == (3, 2, ())
+    assert shape(sent["b"]) == (3, 2, (empty_entry(3),))
+    assert shape(sent["c"]) == (3, 2, (empty_entry(3),))
 
 
 def test_unconfirmed_entries_are_sent_again_with_every_heartbeat():
     node = make_leader()
     node.propose("one")
     for _ in range(3):
-        assert shape(next_heartbeats(node)["b"]) == (0, 0, (LogEntry(1, "one"),))
+        assert shape(next_heartbeats(node)["b"]) == (0, 0, (empty_entry(1), LogEntry(1, "one")))
     node.propose("two")
-    assert shape(next_heartbeats(node)["b"]) == (0, 0, (LogEntry(1, "one"), LogEntry(1, "two")))
+    assert shape(next_heartbeats(node)["b"]) == (0, 0, (empty_entry(1), LogEntry(1, "one"), LogEntry(1, "two")))
 
 
 def test_a_confirmation_sends_nothing_by_itself():
     node = make_leader()
     node.propose("one")
     next_heartbeats(node)
-    assert confirm(node, "b", 1) == []
+    assert confirm(node, "b", 2) == []
 
 
 def test_confirmed_entries_are_not_sent_again():
     node = make_leader()
     node.propose("one")
     next_heartbeats(node)
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     sent = next_heartbeats(node)
-    assert shape(sent["b"]) == (1, 1, ())
+    assert shape(sent["b"]) == (2, 1, ())
 
 
 def test_each_follower_is_tracked_separately():
     node = make_leader()
     node.propose("one")
     next_heartbeats(node)
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     sent = next_heartbeats(node)
-    assert shape(sent["b"]) == (1, 1, ())
-    assert shape(sent["c"]) == (0, 0, (LogEntry(1, "one"),))
+    assert shape(sent["b"]) == (2, 1, ())
+    assert shape(sent["c"]) == (0, 0, (empty_entry(1), LogEntry(1, "one")))
 
 
 def test_each_of_four_followers_is_tracked_separately():
@@ -212,33 +216,33 @@ def test_each_of_four_followers_is_tracked_separately():
     for command in ("one", "two", "three"):
         node.propose(command)
     next_heartbeats(node)
-    confirm(node, "b", 3)
-    confirm(node, "c", 2)
-    confirm(node, "d", 1)
+    confirm(node, "b", 4)
+    confirm(node, "c", 3)
+    confirm(node, "d", 2)
     sent = next_heartbeats(node)
-    entries = (LogEntry(1, "one"), LogEntry(1, "two"), LogEntry(1, "three"))
-    assert shape(sent["b"]) == (3, 1, ())
-    assert shape(sent["c"]) == (2, 1, entries[2:])
-    assert shape(sent["d"]) == (1, 1, entries[1:])
+    entries = (empty_entry(1), LogEntry(1, "one"), LogEntry(1, "two"), LogEntry(1, "three"))
+    assert shape(sent["b"]) == (4, 1, ())
+    assert shape(sent["c"]) == (3, 1, entries[3:])
+    assert shape(sent["d"]) == (2, 1, entries[2:])
     assert shape(sent["e"]) == (0, 0, entries)
 
 
 def test_a_partial_confirmation_resumes_right_after_it():
     node = make_leader(log_terms=(1, 1), term=2)
-    node.propose("three")
     node.propose("four")
+    node.propose("five")
     next_heartbeats(node)
-    confirm(node, "b", 3)
-    assert shape(next_heartbeats(node)["b"]) == (3, 2, (LogEntry(2, "four"),))
+    confirm(node, "b", 4)
+    assert shape(next_heartbeats(node)["b"]) == (4, 2, (LogEntry(2, "five"),))
 
 
 def test_commands_proposed_after_a_confirmation_are_sent_next():
     node = make_leader()
     node.propose("one")
     next_heartbeats(node)
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     node.propose("two")
-    assert shape(next_heartbeats(node)["b"]) == (1, 1, (LogEntry(1, "two"),))
+    assert shape(next_heartbeats(node)["b"]) == (2, 1, (LogEntry(1, "two"),))
 
 
 def test_an_old_confirmation_does_not_move_a_follower_backwards():
@@ -246,9 +250,9 @@ def test_an_old_confirmation_does_not_move_a_follower_backwards():
     for command in ("one", "two", "three"):
         node.propose(command)
     next_heartbeats(node)
-    confirm(node, "b", 3)
-    confirm(node, "b", 1)
-    assert shape(next_heartbeats(node)["b"]) == (3, 1, ())
+    confirm(node, "b", 4)
+    confirm(node, "b", 2)
+    assert shape(next_heartbeats(node)["b"]) == (4, 1, ())
 
 
 def test_a_refusal_is_answered_at_once_with_one_entry_earlier():
@@ -256,7 +260,7 @@ def test_a_refusal_is_answered_at_once_with_one_entry_earlier():
     [retry] = refuse(node, "b")
     assert isinstance(retry, AppendEntries)
     assert (retry.sender, retry.receiver, retry.term) == ("a", "b", 3)
-    assert shape(retry) == (2, 1, (LogEntry(2, "old3"),))
+    assert shape(retry) == (2, 1, (LogEntry(2, "old3"), empty_entry(3)))
 
 
 def test_every_further_refusal_backs_up_one_more_entry():
@@ -271,7 +275,7 @@ def test_backing_up_stops_at_the_start_of_the_log():
     node = make_leader(log_terms=(1,), term=2)
     refuse(node, "b")
     for _ in range(3):
-        assert shape(refuse(node, "b")[0]) == (0, 0, (LogEntry(1, "old1"),))
+        assert shape(refuse(node, "b")[0]) == (0, 0, (LogEntry(1, "old1"), empty_entry(2)))
 
 
 def test_a_refusal_from_one_follower_does_not_affect_another():
@@ -280,31 +284,31 @@ def test_a_refusal_from_one_follower_does_not_affect_another():
     refuse(node, "b")
     sent = next_heartbeats(node)
     assert shape(sent["b"])[0] == 1
-    assert shape(sent["c"]) == (3, 2, ())
+    assert shape(sent["c"]) == (3, 2, (empty_entry(3),))
 
 
 def test_the_backed_up_position_is_kept_for_the_next_heartbeat():
     node = make_leader(log_terms=(1, 1, 2), term=3)
     refuse(node, "b")
-    assert shape(next_heartbeats(node)["b"]) == (2, 1, (LogEntry(2, "old3"),))
+    assert shape(next_heartbeats(node)["b"]) == (2, 1, (LogEntry(2, "old3"), empty_entry(3)))
 
 
 def test_a_confirmation_after_backing_up_moves_forward_again():
     node = make_leader(log_terms=(1, 1, 2), term=3)
     refuse(node, "b")
     refuse(node, "b")
-    confirm(node, "b", 3)
-    assert shape(next_heartbeats(node)["b"]) == (3, 2, ())
+    confirm(node, "b", 4)
+    assert shape(next_heartbeats(node)["b"]) == (4, 3, ())
 
 
 def test_a_late_refusal_never_backs_up_past_what_was_confirmed():
     node = make_leader(log_terms=(1, 1, 2), term=3)
-    confirm(node, "b", 3)
+    confirm(node, "b", 4)
     for _ in range(3):
-        assert shape(refuse(node, "b")[0]) == (3, 2, ())
+        assert shape(refuse(node, "b")[0]) == (4, 3, ())
     confirm(node, "c", 2)
     for _ in range(3):
-        assert shape(refuse(node, "c")[0]) == (2, 1, (LogEntry(2, "old3"),))
+        assert shape(refuse(node, "c")[0]) == (2, 1, (LogEntry(2, "old3"), empty_entry(3)))
 
 
 def test_a_retry_does_not_disturb_the_heartbeat_rhythm():
@@ -320,14 +324,14 @@ def test_a_confirmation_from_an_older_term_is_ignored():
     node = make_leader(term=3)
     node.propose("one")
     next_heartbeats(node)
-    assert confirm(node, "b", 1, term=2) == []
-    assert shape(next_heartbeats(node)["b"]) == (0, 0, (LogEntry(3, "one"),))
+    assert confirm(node, "b", 2, term=2) == []
+    assert shape(next_heartbeats(node)["b"]) == (0, 0, (empty_entry(3), LogEntry(3, "one")))
 
 
 def test_a_refusal_from_an_older_term_is_ignored():
     node = make_leader(log_terms=(1, 1, 2), term=3)
     assert refuse(node, "b", term=2) == []
-    assert shape(next_heartbeats(node)["b"]) == (3, 2, ())
+    assert shape(next_heartbeats(node)["b"]) == (3, 2, (empty_entry(3),))
 
 
 def test_a_follower_ignores_responses():
@@ -356,7 +360,7 @@ def test_progress_is_forgotten_when_leadership_is_lost_and_won_again():
     node = make_leader(log_terms=(1, 1, 2), term=3)
     refuse(node, "b")
     refuse(node, "b")
-    confirm(node, "c", 3)
+    confirm(node, "c", 4)
     refuse(node, "b", term=5)
     assert node.role == Role.FOLLOWER
 
@@ -364,9 +368,9 @@ def test_progress_is_forgotten_when_leadership_is_lost_and_won_again():
     win_election(node)
     assert node.current_term == 6
     sent = next_heartbeats(node)
-    assert shape(sent["b"]) == (3, 2, ())
-    assert shape(sent["c"]) == (3, 2, ())
-    assert shape(refuse(node, "c")[0]) == (2, 1, (LogEntry(2, "old3"),))
+    assert shape(sent["b"]) == (4, 3, (empty_entry(6),))
+    assert shape(sent["c"]) == (4, 3, (empty_entry(6),))
+    assert shape(refuse(node, "c")[0]) == (3, 2, (empty_entry(3), empty_entry(6)))
 
 
 def random_leader_and_follower_logs(rng):
@@ -411,7 +415,7 @@ def test_a_leader_repairs_any_diverged_follower():
             leader.log.append(entry)
         win_election(leader)
         leader.propose("fresh")
-        expected = leader_log + [LogEntry(40, "fresh")]
+        expected = leader_log + [empty_entry(40), LogEntry(40, "fresh")]
 
         follower = make_node(seed, node_id="b", peers=("a", "c"))
         for entry in follower_log:

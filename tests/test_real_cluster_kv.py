@@ -74,6 +74,11 @@ class KvCluster:
             nodes,
         )
 
+    def wait_until_all_is_applied(self, leader):
+        newest = self.status(leader)["last_index"]
+        self.wait_until_applied(newest)
+        return newest
+
     def kill_all(self):
         for node in self.nodes.values():
             node.kill()
@@ -116,13 +121,14 @@ def test_a_value_written_to_the_leader_can_be_read_back(cluster):
 def test_every_node_reports_its_state(cluster):
     leader = cluster.wait_until_stable()
     cluster.put(leader, "x", "1")
-    cluster.wait_until_applied(1)
+    newest = cluster.wait_until_all_is_applied(leader)
+    assert newest >= 2
     for node_id in NODE_IDS:
         status = cluster.status(node_id)
         assert status["node_id"] == node_id
         assert status["leader"] == leader
         assert status["role"] == ("leader" if node_id == leader else "follower")
-        assert status["last_index"] >= 1 and status["commit_index"] >= 1
+        assert status["last_index"] >= newest and status["commit_index"] >= newest
 
 
 def test_a_follower_sends_the_client_to_the_leader(cluster):
@@ -139,15 +145,16 @@ def test_a_write_reaches_the_store_of_every_node(cluster):
     leader = cluster.wait_until_stable()
     for number in range(5):
         assert cluster.put(leader, f"key{number}", number)[0] == 200
-    cluster.wait_until_applied(5)
+    newest = cluster.wait_until_all_is_applied(leader)
+    assert newest >= 6
     for node_id in NODE_IDS:
-        assert cluster.status(node_id)["last_applied"] >= 5
+        assert cluster.status(node_id)["last_applied"] >= newest
 
 
 def test_data_survives_when_the_leader_is_killed(cluster):
     old_leader = cluster.wait_until_stable()
     assert cluster.put(old_leader, "x", "before")[0] == 200
-    cluster.wait_until_applied(1)
+    cluster.wait_until_all_is_applied(old_leader)
 
     cluster.nodes[old_leader].kill()
     new_leader = cluster.wait_until_stable()
@@ -190,7 +197,7 @@ def test_acknowledged_writes_survive_killing_every_node(cluster):
     leader = cluster.wait_until_stable()
     for number in range(4):
         assert cluster.put(leader, f"key{number}", number)[0] == 200
-    cluster.wait_until_applied(4)
+    cluster.wait_until_all_is_applied(leader)
     old_term = cluster.status(leader)["term"]
 
     cluster.restart_all()
@@ -204,19 +211,34 @@ def test_every_node_still_holds_its_log_right_after_a_full_restart(cluster):
     leader = cluster.wait_until_stable()
     for number in range(5):
         assert cluster.put(leader, f"key{number}", number)[0] == 200
-    cluster.wait_until_applied(5)
+    newest = cluster.wait_until_all_is_applied(leader)
+    assert newest >= 6
     terms = {node_id: cluster.status(node_id)["term"] for node_id in NODE_IDS}
 
     cluster.restart_all()
     for node_id, status in cluster.wait_for_status().items():
-        assert status["last_index"] == 5, f"{node_id} came back with {status['last_index']} entries"
+        assert status["last_index"] >= newest, f"{node_id} came back with {status['last_index']} entries"
         assert status["term"] >= terms[node_id]
+
+
+def test_an_idle_cluster_serves_its_data_again_after_a_full_restart_without_any_request(cluster):
+    leader = cluster.wait_until_stable()
+    for number in range(5):
+        assert cluster.put(leader, f"key{number}", number)[0] == 200
+    newest = cluster.wait_until_all_is_applied(leader)
+
+    cluster.restart_all()
+    cluster.wait_for_status()
+    cluster.wait_until_applied(newest)
+    statuses = cluster.wait_for_status()
+    assert all(status["commit_index"] >= newest for status in statuses.values())
+    assert all(status["last_index"] > newest for status in statuses.values())
 
 
 def test_writes_continue_after_a_full_restart(cluster):
     leader = cluster.wait_until_stable()
     assert cluster.put(leader, "before", "restart")[0] == 200
-    cluster.wait_until_applied(1)
+    cluster.wait_until_all_is_applied(leader)
 
     cluster.restart_all()
     leader = cluster.wait_until_stable()
@@ -230,11 +252,11 @@ def test_writes_continue_after_a_full_restart(cluster):
 def test_data_survives_two_full_restarts_in_a_row(cluster):
     leader = cluster.wait_until_stable()
     assert cluster.put(leader, "x", "first")[0] == 200
-    cluster.wait_until_applied(1)
+    cluster.wait_until_all_is_applied(leader)
     cluster.restart_all()
     leader = cluster.wait_until_stable()
     assert cluster.put(leader, "y", "second")[0] == 200
-    cluster.wait_until_applied(cluster.status(leader)["last_index"])
+    cluster.wait_until_all_is_applied(leader)
     cluster.restart_all()
     leader = cluster.wait_until_stable()
     assert cluster.get(leader, "x")[1] == {"ok": True, "value": "first"}
@@ -244,7 +266,7 @@ def test_data_survives_two_full_restarts_in_a_row(cluster):
 def test_a_restart_neither_deletes_nor_replaces_a_database_file(cluster):
     leader = cluster.wait_until_stable()
     assert cluster.put(leader, "x", "1")[0] == 200
-    cluster.wait_until_applied(1)
+    cluster.wait_until_all_is_applied(leader)
     cluster.kill_all()
     before = {node_id: cluster.database_files(node_id) for node_id in NODE_IDS}
     assert all("raft.db" in files for files in before.values())
@@ -259,7 +281,7 @@ def test_a_node_that_lost_only_its_store_rebuilds_it(cluster):
     leader = cluster.wait_until_stable()
     for number in range(3):
         assert cluster.put(leader, f"key{number}", number)[0] == 200
-    cluster.wait_until_applied(3)
+    cluster.wait_until_all_is_applied(leader)
     victim = followers_of(leader)[0]
     cluster.nodes[victim].kill()
     (cluster.data_dir / victim / "store.db").unlink(missing_ok=True)
@@ -275,7 +297,7 @@ def test_a_node_that_lost_only_its_store_rebuilds_it(cluster):
 def test_a_node_whose_folder_was_wiped_refuses_to_run_and_the_others_carry_on(cluster):
     leader = cluster.wait_until_stable()
     assert cluster.put(leader, "x", "1")[0] == 200
-    cluster.wait_until_applied(1)
+    cluster.wait_until_all_is_applied(leader)
     victim = followers_of(leader)[0]
     cluster.nodes[victim].kill()
     shutil.rmtree(cluster.data_dir / victim)

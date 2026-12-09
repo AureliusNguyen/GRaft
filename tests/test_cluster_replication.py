@@ -16,12 +16,17 @@ SETTLE = 50 * ELECTION_TIMEOUT
 def settled_cluster(node_ids, seed, **network):
     cluster = Cluster(node_ids, seed, **network)
     assert cluster.run_until(cluster.is_stable, SETTLE), f"seed {seed}: no stable leader"
+    catch_up(cluster, seed)
     return cluster
 
 
 def the_leader(cluster):
     [leader] = cluster.leaders()
     return leader
+
+
+def last_index(cluster):
+    return cluster.nodes[the_leader(cluster)].log.last_index
 
 
 def propose_all(cluster, commands):
@@ -48,7 +53,7 @@ def converge_after_a_fresh_command(cluster, seed, limit=SETTLE):
 
 
 def commands_in(log):
-    return [entry.command for entry in log]
+    return [entry.command for entry in log if entry.command is not None]
 
 
 @pytest.mark.parametrize("node_ids", [THREE, FIVE])
@@ -57,17 +62,20 @@ def test_every_node_ends_up_with_the_leaders_log(node_ids):
         cluster = settled_cluster(node_ids, seed)
         leader = the_leader(cluster)
         term = cluster.nodes[leader].current_term
+        empty = cluster.nodes[leader].log.entries_from(1)
+        assert empty[-1] == LogEntry(term, None) and commands_in(empty) == [], f"seed {seed}"
         propose_all(cluster, ["one", "two", "three"])
         converge(cluster, seed)
-        expected = [LogEntry(term, "one"), LogEntry(term, "two"), LogEntry(term, "three")]
+        expected = empty + [LogEntry(term, "one"), LogEntry(term, "two"), LogEntry(term, "three")]
         assert cluster.logs() == {node_id: expected for node_id in node_ids}, f"seed {seed}"
 
 
 def test_commands_proposed_over_time_arrive_in_order():
     for seed in range(30):
         cluster = settled_cluster(FIVE, seed)
+        first = last_index(cluster) + 1
         for number in range(20):
-            assert cluster.propose(f"cmd{number}") is not None
+            assert cluster.propose(f"cmd{number}") == first + number
             cluster.run(2)
         converge(cluster, seed)
         for log in cluster.logs().values():
@@ -88,11 +96,13 @@ def test_replication_does_not_cause_elections():
 def test_only_the_leader_accepts_commands():
     cluster = settled_cluster(THREE, seed=0)
     leader = the_leader(cluster)
+    before = cluster.logs()
     for node_id, node in cluster.nodes.items():
         if node_id != leader:
             assert node.propose("ignored") is None
     cluster.run(5 * ELECTION_TIMEOUT)
-    assert all(log == [] for log in cluster.logs().values())
+    assert cluster.logs() == before
+    assert all(commands_in(log) == [] for log in cluster.logs().values())
 
 
 def test_a_cluster_with_no_leader_accepts_nothing():
@@ -107,13 +117,14 @@ def test_a_stopped_follower_catches_up_when_it_returns(node_ids):
         leader = the_leader(cluster)
         behind = next(node_id for node_id in node_ids if node_id != leader)
         cluster.stop(behind)
+        before = last_index(cluster)
         propose_all(cluster, [f"cmd{number}" for number in range(10)])
         cluster.run(3 * ELECTION_TIMEOUT)
-        assert cluster.nodes[behind].log.last_index == 0
+        assert cluster.nodes[behind].log.last_index == before
 
         cluster.start(behind)
         converge(cluster, seed)
-        assert cluster.nodes[behind].log.last_index == 10, f"seed {seed}"
+        assert cluster.nodes[behind].log.last_index == before + 10, f"seed {seed}"
         assert the_leader(cluster) == leader, f"seed {seed}"
 
 
@@ -122,6 +133,7 @@ def test_a_follower_that_missed_several_rounds_catches_up():
         cluster = settled_cluster(FIVE, seed)
         leader = the_leader(cluster)
         behind = next(node_id for node_id in FIVE if node_id != leader)
+        before = last_index(cluster)
         for round_number in range(4):
             cluster.stop(behind)
             propose_all(cluster, [f"round{round_number}-{number}" for number in range(3)])
@@ -129,7 +141,7 @@ def test_a_follower_that_missed_several_rounds_catches_up():
             cluster.start(behind)
             propose_all(cluster, [f"round{round_number}-live"])
             converge(cluster, seed)
-        assert cluster.nodes[behind].log.last_index == 16, f"seed {seed}"
+        assert cluster.nodes[behind].log.last_index == before + 16, f"seed {seed}"
 
 
 def test_a_new_leader_repairs_a_follower_that_missed_entries():
@@ -138,14 +150,19 @@ def test_a_new_leader_repairs_a_follower_that_missed_entries():
         first_leader = the_leader(cluster)
         behind = next(node_id for node_id in FIVE if node_id != first_leader)
         cluster.stop(behind)
+        before = last_index(cluster)
         propose_all(cluster, [f"cmd{number}" for number in range(6)])
         converge(cluster, seed)
 
         cluster.stop(first_leader)
         assert cluster.run_until(cluster.is_stable, SETTLE), f"seed {seed}"
+        elected = cluster.nodes[the_leader(cluster)].log.entries_from(before + 7)
+        assert elected and commands_in(elected) == [], f"seed {seed}"
         cluster.start(behind)
         converge(cluster, seed)
-        assert cluster.nodes[behind].log.last_index == 6, f"seed {seed}"
+        assert cluster.nodes[behind].log.last_index == before + 6 + len(elected), f"seed {seed}"
+        missed = cluster.nodes[behind].log.entries_from(before + 1)[:6]
+        assert commands_in(missed) == [f"cmd{number}" for number in range(6)], f"seed {seed}"
 
 
 def test_logs_converge_after_the_leader_is_replaced():

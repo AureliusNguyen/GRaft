@@ -88,10 +88,12 @@ def test_winning_keeps_the_term_and_the_self_vote():
     assert node.voted_for == "a"
 
 
-def test_winning_does_not_touch_the_log():
+def test_winning_adds_one_empty_entry_of_the_new_term_after_the_existing_log():
     node = make_candidate(peers=("b", "c"), log_terms=(1, 1))
+    tick_until_election(node)
     grant(node, "b")
-    assert node.log.last_index == 2
+    assert node.current_term == 2
+    assert node.log.entries_from(1) == [LogEntry(1, "cmd"), LogEntry(1, "cmd"), LogEntry(2, None)]
 
 
 def test_one_granted_vote_is_not_enough_in_a_cluster_of_five():
@@ -244,7 +246,7 @@ def test_leader_does_not_start_elections():
 
 def test_leader_refuses_a_candidate_from_its_own_term():
     node = make_leader()
-    request = RequestVote(sender="b", receiver="a", term=1, last_log_index=0, last_log_term=0)
+    request = RequestVote(sender="b", receiver="a", term=1, last_log_index=1, last_log_term=1)
     [response] = node.handle_request_vote(request)
     assert response.vote_granted is False
     assert node.role == Role.LEADER
@@ -253,7 +255,7 @@ def test_leader_refuses_a_candidate_from_its_own_term():
 
 def test_leader_steps_down_for_a_candidate_from_a_higher_term():
     node = make_leader()
-    request = RequestVote(sender="b", receiver="a", term=2, last_log_index=0, last_log_term=0)
+    request = RequestVote(sender="b", receiver="a", term=2, last_log_index=1, last_log_term=1)
     [response] = node.handle_request_vote(request)
     assert response.vote_granted is True
     assert node.role == Role.FOLLOWER

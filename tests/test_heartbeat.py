@@ -82,21 +82,27 @@ def deliver_heartbeat(node, sender="b", term=1):
     return responses[0]
 
 
-def deliver_response(node, sender="b", term=1, success=True):
+def deliver_response(node, sender="b", term=1, success=True, match_index=0):
     message = AppendEntriesResponse(
-        sender=sender, receiver=node.node_id, term=term, success=success, match_index=0
+        sender=sender, receiver=node.node_id, term=term, success=success, match_index=match_index
     )
     return node.handle_append_entries_response(message)
 
 
-def assert_heartbeats_to_all_peers(messages, node):
+def confirm_whole_log(node):
+    for peer in node.peers:
+        deliver_response(node, sender=peer, term=node.current_term, match_index=node.log.last_index)
+
+
+def assert_heartbeats_to_all_peers(messages, node, entries=()):
+    prev_log_index = node.log.last_index - len(entries)
     assert all(isinstance(message, AppendEntries) for message in messages)
     assert sorted(message.receiver for message in messages) == sorted(node.peers)
     assert {message.sender for message in messages} == {node.node_id}
     assert {message.term for message in messages} == {node.current_term}
-    assert {message.prev_log_index for message in messages} == {node.log.last_index}
-    assert {message.prev_log_term for message in messages} == {node.log.last_term}
-    assert {message.entries for message in messages} == {()}
+    assert {message.prev_log_index for message in messages} == {prev_log_index}
+    assert {message.prev_log_term for message in messages} == {node.log.term_at(prev_log_index)}
+    assert {message.entries for message in messages} == {tuple(entries)}
 
 
 def test_append_entries_exposes_its_fields():
@@ -148,11 +154,12 @@ def test_append_entries_response_is_an_immutable_value():
 
 
 @pytest.mark.parametrize("peers", [("b", "c"), FIVE, ("b",)])
-def test_new_leader_sends_a_heartbeat_to_every_peer_at_once(peers):
+def test_new_leader_sends_its_empty_entry_to_every_peer_at_once(peers):
     node = make_candidate(peers=peers)
     sent = win_election(node)
     assert len(sent) == len(peers)
-    assert_heartbeats_to_all_peers(sent, node)
+    assert node.log.entries_from(1) == [LogEntry(1, None)]
+    assert_heartbeats_to_all_peers(sent, node, entries=(LogEntry(1, None),))
 
 
 def test_first_heartbeats_carry_the_leaders_term():
@@ -170,15 +177,21 @@ def test_heartbeats_point_at_the_end_of_the_leaders_log():
     for term in (1, 1, 2):
         node.log.append(LogEntry(term, "cmd"))
     on_winning = win_election(node)
+    assert len(on_winning) == 2
+    for message in on_winning:
+        assert message.term == 3
+        assert message.prev_log_index == 3
+        assert message.prev_log_term == 2
+        assert message.entries == (LogEntry(3, None),)
+    confirm_whole_log(node)
     tick_quietly(node, HEARTBEAT - 1)
     periodic = node.tick()
-    for sent in (on_winning, periodic):
-        assert len(sent) == 2
-        for message in sent:
-            assert message.term == 3
-            assert message.prev_log_index == 3
-            assert message.prev_log_term == 2
-            assert message.entries == ()
+    assert len(periodic) == 2
+    for message in periodic:
+        assert message.term == 3
+        assert message.prev_log_index == 4
+        assert message.prev_log_term == 3
+        assert message.entries == ()
 
 
 def test_a_vote_that_does_not_win_sends_nothing():
@@ -205,6 +218,7 @@ def test_a_leader_with_no_peers_sends_nothing():
 @pytest.mark.parametrize("peers", [("b", "c"), FIVE])
 def test_leader_sends_heartbeats_at_a_steady_interval(peers):
     node = make_leader(peers=peers)
+    confirm_whole_log(node)
     for _ in range(5):
         tick_quietly(node, HEARTBEAT - 1)
         sent = node.tick()
@@ -227,7 +241,7 @@ def test_heartbeats_do_not_change_the_leader():
     assert node.role == Role.LEADER
     assert node.current_term == 1
     assert node.voted_for == "a"
-    assert node.log.last_index == 1
+    assert node.log.last_index == 2
 
 
 def test_a_leader_that_stepped_down_stops_sending_heartbeats():
@@ -245,9 +259,10 @@ def test_a_leader_elected_again_restarts_its_heartbeat_rhythm():
         deliver_response(node, sender="b", term=4, success=False)
         tick_until_election(node)
         sent = win_election(node)
-        assert_heartbeats_to_all_peers(sent, node)
+        assert node.current_term == 5
+        assert_heartbeats_to_all_peers(sent, node, entries=(LogEntry(5, None),))
         tick_quietly(node, HEARTBEAT - 1)
-        assert_heartbeats_to_all_peers(node.tick(), node)
+        assert_heartbeats_to_all_peers(node.tick(), node, entries=(LogEntry(5, None),))
 
 
 def test_follower_accepts_a_heartbeat():

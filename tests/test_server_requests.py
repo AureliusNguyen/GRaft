@@ -99,9 +99,9 @@ def test_submit_returns_a_future_that_is_not_done_yet():
 def test_submit_does_not_touch_the_node_until_the_next_step():
     server = make_leader_server()
     server.submit(set_command("x", "1"))
-    assert server.node.log.last_index == 0
+    assert server.node.log.entries_from(1) == [LogEntry(1, None)]
     server.step()
-    assert server.node.log.entries_from(1) == [LogEntry(1, set_command("x", "1"))]
+    assert server.node.log.entries_from(1) == [LogEntry(1, None), LogEntry(1, set_command("x", "1"))]
 
 
 def test_a_command_is_not_answered_before_it_is_committed():
@@ -117,7 +117,7 @@ def test_a_command_is_answered_with_the_store_result_once_committed():
     server = make_leader_server()
     future = server.submit(set_command("x", "1"))
     server.step()
-    confirm(server, "b", 1)
+    confirm(server, "b", 2)
     server.step()
     assert future.done()
     assert future.result(timeout=0) == {"ok": True, "value": "1"}
@@ -130,18 +130,18 @@ def test_a_read_goes_through_the_log_and_returns_the_value():
     read = server.submit(get_command("x"))
     missing = server.submit(get_command("nope"))
     server.step()
-    confirm(server, "b", 3)
+    confirm(server, "b", 4)
     server.step()
     assert read.result(timeout=0) == {"ok": True, "value": "1"}
     assert missing.result(timeout=0) == {"ok": True, "value": None}
-    assert server.node.log.last_index == 3
+    assert server.node.log.last_index == 4
 
 
 def test_a_malformed_command_is_answered_with_the_store_error():
     server = make_leader_server()
     future = server.submit({"op": "explode"})
     server.step()
-    confirm(server, "b", 1)
+    confirm(server, "b", 2)
     server.step()
     result = future.result(timeout=0)
     assert result["ok"] is False
@@ -151,8 +151,9 @@ def test_commands_are_proposed_in_the_order_they_were_submitted():
     server = make_leader_server()
     futures = [server.submit(set_command("x", number)) for number in range(5)]
     server.step()
-    assert [entry.command["value"] for entry in server.node.log.entries_from(1)] == [0, 1, 2, 3, 4]
-    confirm(server, "b", 5)
+    assert server.node.log.entry_at(1) == LogEntry(1, None)
+    assert [entry.command["value"] for entry in server.node.log.entries_from(2)] == [0, 1, 2, 3, 4]
+    confirm(server, "b", 6)
     server.step()
     assert [future.result(timeout=0)["value"] for future in futures] == [0, 1, 2, 3, 4]
     assert server.store.snapshot() == {"x": 4}
@@ -163,11 +164,11 @@ def test_each_command_gets_its_own_result():
     first = server.submit(set_command("x", "1"))
     second = server.submit(set_command("y", "2"))
     server.step()
-    confirm(server, "b", 1)
+    confirm(server, "b", 2)
     server.step()
     assert first.result(timeout=0) == {"ok": True, "value": "1"}
     assert not second.done()
-    confirm(server, "b", 2)
+    confirm(server, "b", 3)
     server.step()
     assert second.result(timeout=0) == {"ok": True, "value": "2"}
 
@@ -201,7 +202,7 @@ def test_a_command_replaced_by_a_new_leader_is_answered_as_not_committed():
     future = server.submit(set_command("x", "mine"))
     server.step()
     from_new_leader(server, term=2, prev_log_index=0, prev_log_term=0,
-                    entries=[LogEntry(2, set_command("y", "theirs"))], leader_commit=1)
+                    entries=[LogEntry(2, None), LogEntry(2, set_command("y", "theirs"))], leader_commit=2)
     server.step()
     assert future.result(timeout=0) == {"ok": False, "error": "not_committed", "leader": "c"}
     assert server.store.snapshot() == {"y": "theirs"}
@@ -213,21 +214,21 @@ def test_a_command_cut_from_the_log_is_answered_as_not_committed():
     second = server.submit(set_command("y", "2"))
     server.step()
     from_new_leader(server, term=2, prev_log_index=0, prev_log_term=0,
-                    entries=[LogEntry(2, set_command("z", "3"))])
+                    entries=[LogEntry(2, None), LogEntry(2, set_command("z", "3"))])
     server.step()
     assert first.result(timeout=0)["error"] == "not_committed"
     assert second.result(timeout=0)["error"] == "not_committed"
-    assert server.node.log.last_index == 1
+    assert server.node.log.last_index == 2
 
 
 def test_a_command_that_survives_a_leader_change_is_still_answered():
     server = make_leader_server()
     future = server.submit(set_command("x", "mine"))
     server.step()
-    from_new_leader(server, term=2, prev_log_index=1, prev_log_term=1)
+    from_new_leader(server, term=2, prev_log_index=2, prev_log_term=1)
     server.step()
     assert not future.done()
-    from_new_leader(server, term=2, prev_log_index=1, prev_log_term=1, leader_commit=1)
+    from_new_leader(server, term=2, prev_log_index=2, prev_log_term=1, leader_commit=2)
     server.step()
     assert future.result(timeout=0) == {"ok": True, "value": "mine"}
 
@@ -295,7 +296,7 @@ def test_commands_can_be_submitted_from_many_threads_at_once():
     for future, value in futures:
         assert future.result(timeout=0) == {"ok": True, "value": value}
     assert len(server.store.snapshot()) == 2000
-    assert server.node.log.last_index == 2000
+    assert server.node.log.last_index == 2001
 
 
 def test_the_budget_allows_a_reasonable_batch_per_step():
@@ -307,10 +308,11 @@ def test_a_step_proposes_no_more_commands_than_its_budget():
     for number in range(MAX_PROPOSALS_PER_STEP + 3):
         server.submit(set_command("x", number))
     server.step()
-    assert server.node.log.last_index == MAX_PROPOSALS_PER_STEP
+    assert server.node.log.last_index == MAX_PROPOSALS_PER_STEP + 1
     server.step()
-    assert server.node.log.last_index == MAX_PROPOSALS_PER_STEP + 3
-    values = [entry.command["value"] for entry in server.node.log.entries_from(1)]
+    assert server.node.log.last_index == MAX_PROPOSALS_PER_STEP + 4
+    assert server.node.log.entry_at(1) == LogEntry(1, None)
+    values = [entry.command["value"] for entry in server.node.log.entries_from(2)]
     assert values == list(range(MAX_PROPOSALS_PER_STEP + 3))
 
 
@@ -331,7 +333,7 @@ def test_a_command_cancelled_before_it_was_proposed_is_dropped():
     future = server.submit(set_command("x", "1"))
     assert future.cancel() is True
     server.step()
-    assert server.node.log.last_index == 0
+    assert server.node.log.entries_from(1) == [LogEntry(1, None)]
     assert future.cancelled()
 
 
@@ -352,7 +354,7 @@ def test_a_command_cannot_be_cancelled_once_it_was_proposed():
     future = server.submit(set_command("x", "1"))
     server.step()
     assert future.cancel() is False
-    confirm(server, "b", 1)
+    confirm(server, "b", 2)
     server.step()
     assert future.result(timeout=0) == {"ok": True, "value": "1"}
 
@@ -391,9 +393,9 @@ def test_the_status_is_refreshed_by_every_step():
         "role": "leader",
         "term": 1,
         "leader": "a",
-        "last_index": 2,
-        "commit_index": 2,
-        "last_applied": 2,
+        "last_index": 3,
+        "commit_index": 3,
+        "last_applied": 3,
     }
 
 
@@ -401,7 +403,7 @@ def test_the_status_shows_entries_that_are_not_committed_yet():
     server = make_leader_server()
     server.submit(set_command("x", "1"))
     server.step()
-    assert (server.status["last_index"], server.status["commit_index"], server.status["last_applied"]) == (1, 0, 0)
+    assert (server.status["last_index"], server.status["commit_index"], server.status["last_applied"]) == (2, 0, 0)
 
 
 def test_a_status_someone_is_reading_is_not_changed_by_later_steps():
@@ -410,5 +412,5 @@ def test_a_status_someone_is_reading_is_not_changed_by_later_steps():
     earlier = server.status
     server.submit(set_command("x", "1"))
     server.step()
-    assert earlier["last_index"] == 0
-    assert server.status["last_index"] == 1
+    assert earlier["last_index"] == 1
+    assert server.status["last_index"] == 2

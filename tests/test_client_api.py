@@ -10,6 +10,7 @@ import time
 import pytest
 
 from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, ClientApi
+from graft.log import LogEntry
 from graft.messages import AppendEntries, RequestVoteResponse
 from graft.node import RaftNode, Role
 from graft.server import Server
@@ -129,6 +130,10 @@ def follower_of(leader_id):
     return node
 
 
+def assert_nothing_was_proposed(leader):
+    assert leader.server.node.log.entries_from(1) == [LogEntry(1, None)]
+
+
 def test_put_stores_a_value(leader):
     status, body, _ = leader.put("x", "1")
     assert status == 200
@@ -187,7 +192,7 @@ def test_put_with_a_body_that_is_not_json_is_refused(leader, body):
     assert status == 400
     assert answer["ok"] is False
     assert leader.server.store.snapshot() == {}
-    assert leader.server.node.log.last_index == 0
+    assert_nothing_was_proposed(leader)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +204,7 @@ def test_unknown_paths_and_methods_are_refused(leader, method, path):
     status, answer, _ = leader.request(method, path, "1")
     assert status in (404, 405)
     assert answer["ok"] is False
-    assert leader.server.node.log.last_index == 0
+    assert_nothing_was_proposed(leader)
 
 
 def test_status_describes_the_node(leader):
@@ -212,16 +217,16 @@ def test_status_describes_the_node(leader):
         "role": "leader",
         "term": 1,
         "leader": "a",
-        "last_index": 2,
-        "commit_index": 2,
-        "last_applied": 2,
+        "last_index": 3,
+        "commit_index": 3,
+        "last_applied": 3,
     }
 
 
 def test_status_does_not_go_through_the_log(leader):
     for _ in range(5):
         leader.request("GET", "/status")
-    assert leader.server.node.log.last_index == 0
+    assert_nothing_was_proposed(leader)
 
 
 def test_a_follower_redirects_to_the_leader(started):
@@ -283,7 +288,7 @@ def test_a_waiting_request_does_not_block_other_requests(started):
     status, body, _ = waiting.request("GET", "/status")
     assert status == 200
     assert time.monotonic() - began < 0.5
-    assert body["last_index"] == 1
+    assert body["last_index"] == 2
     slow.join()
 
 
@@ -343,7 +348,7 @@ def nested(depth, innermost=1, wrap=lambda value: [value]):
 def assert_refused_and_still_working(leader, status, answer, expected_status):
     assert status == expected_status
     assert answer["ok"] is False and isinstance(answer["error"], str)
-    assert leader.server.node.log.last_index == 0
+    assert_nothing_was_proposed(leader)
     assert leader.server.store.snapshot() == {}
     assert leader.request("GET", "/status")[0] == 200
     assert leader.put("after", "fine")[:2] == (200, {"ok": True, "value": "fine"})

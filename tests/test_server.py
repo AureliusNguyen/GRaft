@@ -261,12 +261,12 @@ def test_a_real_leader_applies_a_command_once_a_follower_confirms_it():
     transport.arriving = [RequestVoteResponse(sender="b", receiver="a", term=1, vote_granted=True)]
     server.step()
     command = {"op": "set", "key": "x", "value": "1"}
-    assert server.node.propose(command) == 1
+    assert server.node.propose(command) == 2
     server.step()
     assert applied(journal) == []
 
     transport.arriving = [
-        AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=1)
+        AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=2)
     ]
     server.step()
-    assert applied(journal) == [(1, command)]
+    assert applied(journal) == [(1, None), (2, command)]

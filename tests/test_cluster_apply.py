@@ -23,6 +23,7 @@ def delete_command(key):
 def settled_cluster(node_ids, seed, **network):
     cluster = Cluster(node_ids, seed, **network)
     assert cluster.run_until(cluster.is_stable, SETTLE), f"seed {seed}: no stable leader"
+    apply_everywhere(cluster, cluster.nodes[the_leader(cluster)].log.last_index, seed)
     return cluster
 
 
@@ -76,10 +77,10 @@ def test_nothing_is_applied_before_it_is_committed():
         for node_id in FIVE:
             if node_id != leader:
                 cluster.stop(node_id)
-        cluster.nodes[leader].propose(set_command("x", "1"))
+        stuck = cluster.nodes[leader].propose(set_command("x", "1"))
         cluster.run(10 * ELECTION_TIMEOUT)
         assert cluster.stores[leader].snapshot() == {}, f"seed {seed}"
-        assert cluster.stores[leader].last_applied == 0
+        assert cluster.stores[leader].last_applied == stuck - 1
 
 
 def test_a_stopped_follower_applies_everything_when_it_returns():
@@ -113,12 +114,12 @@ def test_writes_only_an_isolated_leader_saw_never_reach_any_store():
             return any(leader != old_leader for leader in cluster.leaders())
 
         assert cluster.run_until(majority_has_a_new_leader, SETTLE), f"seed {seed}"
-        cluster.propose(set_command("y", "kept"))
+        kept = cluster.propose(set_command("y", "kept"))
         cluster.run(5 * ELECTION_TIMEOUT)
         assert cluster.stores[old_leader].snapshot() == {"x": "shared"}, f"seed {seed}"
 
         cluster.heal()
-        apply_everywhere(cluster, 2, seed)
+        apply_everywhere(cluster, kept, seed)
         expected = {"x": "shared", "y": "kept"}
         assert cluster.data() == {node_id: expected for node_id in FIVE}, f"seed {seed}"
 

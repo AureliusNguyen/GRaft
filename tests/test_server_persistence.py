@@ -246,8 +246,8 @@ def test_a_leader_saves_a_command_before_sending_it_to_followers():
     server.submit({"op": "set", "key": "x", "value": "1"})
     sent = step_until_sent(server)
     entry = LogEntry(term, {"op": "set", "key": "x", "value": "1"})
-    assert all(message.entries == (entry,) for message in sent)
-    assert server.persistence.saves[saves_before:] == [(term, "a", 1, (entry,))]
+    assert all(message.entries == (LogEntry(term, None), entry) for message in sent)
+    assert server.persistence.saves[saves_before:] == [(term, "a", 2, (entry,))]
 
 
 def test_several_commands_in_one_step_are_saved_together():
@@ -258,7 +258,7 @@ def test_several_commands_in_one_step_are_saved_together():
         server.submit(number)
     step_until_sent(server)
     assert server.persistence.saves[saves_before:] == [
-        (term, "a", 1, (LogEntry(term, 0), LogEntry(term, 1), LogEntry(term, 2)))
+        (term, "a", 2, (LogEntry(term, 0), LogEntry(term, 1), LogEntry(term, 2)))
     ]
 
 
@@ -280,7 +280,10 @@ def test_a_command_is_saved_before_it_is_applied():
     server.step()
     assert future.result(timeout=0) == {"ok": True, "value": "2"}
     assert server.store.snapshot() == {"y": "2"}
-    assert server.persistence.load().entries == (LogEntry(1, {"op": "set", "key": "y", "value": "2"}),)
+    assert server.persistence.load().entries == (
+        LogEntry(1, None),
+        LogEntry(1, {"op": "set", "key": "y", "value": "2"}),
+    )
 
 
 def test_a_node_changed_before_the_server_existed_is_saved_before_anything_is_sent():
@@ -292,7 +295,7 @@ def test_a_node_changed_before_the_server_existed_is_saved_before_anything_is_se
     server.step()
     assert server.node.role == Role.LEADER
     assert len(server.transport.sent) == 2
-    assert server.persistence.saves == [(1, "a", None, ())]
+    assert server.persistence.saves == [(1, "a", 1, (LogEntry(1, None),))]
 
 
 def test_a_vote_that_cannot_be_saved_is_never_sent():
@@ -333,7 +336,7 @@ def test_a_command_that_cannot_be_saved_is_not_sent_applied_or_answered():
     with pytest.raises(DiskFailure):
         server.step()
     assert not future.done()
-    assert server.store.last_applied == 0
+    assert server.store.last_applied == 1
     assert server.store.snapshot() == {}
 
 
@@ -430,7 +433,7 @@ def test_a_leader_that_crashes_comes_back_as_a_follower_with_its_log(tmp_path):
 
     restarted = reopen(path)
     assert restarted.node.role == Role.FOLLOWER
-    assert state_of(restarted.node) == SavedState(term, "a", (LogEntry(term, "x"),))
+    assert state_of(restarted.node) == SavedState(term, "a", (LogEntry(term, None), LogEntry(term, "x")))
     assert deliver(restarted, vote_request("b", term=term))[0].vote_granted is False
     restarted.persistence.close()
 

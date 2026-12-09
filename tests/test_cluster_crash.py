@@ -102,23 +102,23 @@ def test_a_crashed_follower_restarts_with_its_term_vote_and_log(tmp_path):
 def test_a_restarted_follower_rebuilds_its_store_from_its_log(tmp_path):
     for seed in range(8):
         cluster = settled_cluster(tmp_path, THREE, seed)
-        write(cluster, seed, set_command("x", "1"), set_command("y", "2"), delete_command("x"))
+        last = write(cluster, seed, set_command("x", "1"), set_command("y", "2"), delete_command("x"))
         follower = a_follower(cluster)
         cluster.crash(follower)
         cluster.restart(follower)
-        apply_everywhere(cluster, 3, seed)
+        apply_everywhere(cluster, last, seed)
         assert cluster.data() == {node_id: {"y": "2"} for node_id in THREE}, f"seed {seed}"
 
 
 def test_a_restarted_follower_catches_up_with_what_it_missed(tmp_path):
     for seed in range(8):
         cluster = settled_cluster(tmp_path, FIVE, seed)
-        write(cluster, seed, set_command("before", 1))
+        before = write(cluster, seed, set_command("before", 1))
         follower = a_follower(cluster)
         cluster.crash(follower)
         last = write(cluster, seed, *[set_command(f"missed{number}", number) for number in range(5)])
         assert cluster.saved_state(follower).entries == tuple(cluster.nodes[follower].log.entries_from(1))
-        assert len(cluster.saved_state(follower).entries) == 1
+        assert len(cluster.saved_state(follower).entries) == before
 
         cluster.restart(follower)
         apply_everywhere(cluster, last, seed)
@@ -151,11 +151,11 @@ def test_a_crashed_leader_is_replaced_and_rejoins_as_a_follower(tmp_path):
 def test_a_command_given_to_a_leader_that_crashes_at_once_is_never_half_applied(tmp_path):
     for seed in range(8):
         cluster = settled_cluster(tmp_path, THREE, seed)
-        write(cluster, seed, set_command("x", "kept"))
+        kept = write(cluster, seed, set_command("x", "kept"))
         old_leader = the_leader(cluster)
         cluster.nodes[old_leader].propose(set_command("x", "never saved"))
         cluster.crash(old_leader)
-        assert len(cluster.saved_state(old_leader).entries) == 1, f"seed {seed}"
+        assert len(cluster.saved_state(old_leader).entries) == kept, f"seed {seed}"
 
         settle(cluster, seed)
         last = write(cluster, seed, set_command("y", "after"))
@@ -182,8 +182,11 @@ def test_acknowledged_writes_survive_a_crash_of_every_node(tmp_path, node_ids):
 
         settle(cluster, seed)
         assert cluster.nodes[the_leader(cluster)].current_term > old_term
+        elected = cluster.nodes[the_leader(cluster)].log.entries_from(last + 1)
+        assert elected, f"seed {seed}: the new leader added no entry of its own"
+        assert all(entry.command is None and entry.term > old_term for entry in elected), f"seed {seed}"
         final = write(cluster, seed, set_command("after", "restart"))
-        assert final == last + 1
+        assert final == last + len(elected) + 1
         expected = {**{f"key{number}": number for number in range(6)}, "after": "restart"}
         assert cluster.data() == {node_id: expected for node_id in node_ids}, f"seed {seed}"
 
@@ -191,14 +194,14 @@ def test_acknowledged_writes_survive_a_crash_of_every_node(tmp_path, node_ids):
 def test_a_cluster_that_lost_its_majority_continues_when_the_nodes_return(tmp_path):
     for seed in range(6):
         cluster = settled_cluster(tmp_path, FIVE, seed)
-        write(cluster, seed, set_command("x", "1"))
+        first = write(cluster, seed, set_command("x", "1"))
         leader = the_leader(cluster)
         down = [node_id for node_id in FIVE if node_id != leader][:3]
         for node_id in down:
             cluster.crash(node_id)
         cluster.propose(set_command("y", "waiting"))
         cluster.run(10 * ELECTION_TIMEOUT)
-        assert all(commit == 1 for commit in cluster.commit_indexes().values()), f"seed {seed}"
+        assert all(commit == first for commit in cluster.commit_indexes().values()), f"seed {seed}"
 
         for node_id in down:
             cluster.restart(node_id)
@@ -206,7 +209,7 @@ def test_a_cluster_that_lost_its_majority_continues_when_the_nodes_return(tmp_pa
         last = write(cluster, seed, set_command("z", "3"))
         assert all(store["x"] == "1" and store["z"] == "3" for store in cluster.data().values()), f"seed {seed}"
         assert cluster.logs_agree()
-        assert last >= 2
+        assert last >= first + 2
 
 
 def test_a_node_that_crashes_again_and_again_never_forgets(tmp_path):
@@ -232,13 +235,13 @@ def rng_steps(seed, round_number):
 def test_a_node_that_keeps_its_store_does_not_apply_anything_twice(tmp_path):
     for seed in range(6):
         cluster = settled_cluster(tmp_path, THREE, seed)
-        write(cluster, seed, set_command("x", "1"), set_command("y", "2"))
+        applied = write(cluster, seed, set_command("x", "1"), set_command("y", "2"))
         follower = a_follower(cluster)
         store = cluster.stores[follower]
         cluster.crash(follower)
         cluster.restart(follower, keep_store=True)
         assert cluster.stores[follower] is store
-        assert store.last_applied == 2 and cluster.nodes[follower].commit_index == 0
+        assert store.last_applied == applied and cluster.nodes[follower].commit_index == 0
 
         last = write(cluster, seed, set_command("z", "3"))
         assert store.last_applied == last
@@ -249,7 +252,7 @@ def test_a_node_that_keeps_its_store_does_not_apply_anything_twice(tmp_path):
 def test_a_node_that_crashes_right_after_sending_has_already_saved_what_it_sent(tmp_path, sends):
     for seed in range(6):
         cluster = settled_cluster(tmp_path, THREE, seed)
-        write(cluster, seed, set_command("x", "1"))
+        first = write(cluster, seed, set_command("x", "1"))
         for victim in THREE:
             cluster.crash_after_sends(victim, sends)
             cluster.propose(set_command("y", victim))
@@ -259,7 +262,7 @@ def test_a_node_that_crashes_right_after_sending_has_already_saved_what_it_sent(
         last = write(cluster, seed, set_command("z", "end"))
         assert cluster.logs_agree(), f"seed {seed}"
         assert all(store["x"] == "1" and store["z"] == "end" for store in cluster.data().values())
-        assert last >= 2
+        assert last >= first + 2
 
 
 def test_a_candidate_that_crashes_after_asking_for_one_vote_keeps_its_own_vote(tmp_path):

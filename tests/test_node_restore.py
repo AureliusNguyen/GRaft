@@ -215,8 +215,9 @@ def test_a_restored_node_that_wins_an_election_leads_with_its_restored_log():
     first = node.handle(RequestVoteResponse(sender="b", receiver="a", term=3, vote_granted=True))
     assert node.role == Role.LEADER
     assert all(message.prev_log_index == 2 and message.prev_log_term == 2 for message in first)
-    assert node.propose("new") == 3
-    assert node.log.entry_at(3) == LogEntry(3, "new")
+    assert node.log.entry_at(3) == LogEntry(3, None)
+    assert node.propose("new") == 4
+    assert node.log.entry_at(4) == LogEntry(3, "new")
     assert node.log.unsaved_from == 3
 
 

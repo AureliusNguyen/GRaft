@@ -124,39 +124,39 @@ def test_an_entry_held_only_by_the_leader_is_not_committed():
 def test_one_confirmation_commits_in_a_cluster_of_three():
     node = make_leader()
     node.propose("one")
-    confirm(node, "b", 1)
-    assert node.commit_index == 1
+    confirm(node, "b", 2)
+    assert node.commit_index == 2
 
 
 def test_one_confirmation_is_not_enough_in_a_cluster_of_five():
     node = make_leader(peers=FIVE)
     node.propose("one")
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     assert node.commit_index == 0
-    confirm(node, "c", 1)
-    assert node.commit_index == 1
+    confirm(node, "c", 2)
+    assert node.commit_index == 2
 
 
 def test_a_confirmation_commits_everything_up_to_it():
     node = make_leader()
     for command in ("one", "two", "three"):
         node.propose(command)
-    confirm(node, "c", 3)
-    assert node.commit_index == 3
+    confirm(node, "c", 4)
+    assert node.commit_index == 4
 
 
 def test_the_commit_point_is_the_highest_index_a_majority_holds():
     node = make_leader(peers=FIVE)
     for command in ("one", "two", "three"):
         node.propose(command)
-    confirm(node, "b", 3)
+    confirm(node, "b", 4)
     assert node.commit_index == 0
-    confirm(node, "c", 1)
-    assert node.commit_index == 1
-    confirm(node, "d", 2)
+    confirm(node, "c", 2)
     assert node.commit_index == 2
-    confirm(node, "e", 3)
+    confirm(node, "d", 3)
     assert node.commit_index == 3
+    confirm(node, "e", 4)
+    assert node.commit_index == 4
 
 
 @pytest.mark.parametrize(
@@ -167,27 +167,29 @@ def test_commit_needs_more_than_half_of_the_whole_cluster(peers, confirmations_n
     node = make_leader(peers=peers)
     node.propose("one")
     for peer in peers[: confirmations_needed - 1]:
-        confirm(node, peer, 1)
+        confirm(node, peer, 2)
         assert node.commit_index == 0
-    confirm(node, peers[confirmations_needed - 1], 1)
-    assert node.commit_index == 1
+    confirm(node, peers[confirmations_needed - 1], 2)
+    assert node.commit_index == 2
 
 
 def test_a_leader_with_no_peers_commits_at_once():
     node = make_node(peers=())
     start_election(node)
     assert node.role == Role.LEADER
-    assert node.propose("one") == 1
+    assert node.log.entries_from(1) == [LogEntry(1, None)]
     assert node.commit_index == 1
-    assert node.propose("two") == 2
+    assert node.propose("one") == 2
     assert node.commit_index == 2
+    assert node.propose("two") == 3
+    assert node.commit_index == 3
 
 
 def test_the_same_follower_confirming_twice_counts_once():
     node = make_leader(peers=FIVE)
     node.propose("one")
     for _ in range(4):
-        confirm(node, "b", 1)
+        confirm(node, "b", 2)
     assert node.commit_index == 0
 
 
@@ -202,7 +204,7 @@ def test_refusals_commit_nothing():
 def test_a_confirmation_from_an_older_term_commits_nothing():
     node = make_leader(term=3)
     node.propose("one")
-    confirm(node, "b", 1, term=2)
+    confirm(node, "b", 2, term=2)
     assert node.commit_index == 0
 
 
@@ -210,11 +212,11 @@ def test_the_commit_point_never_moves_backwards_on_the_leader():
     node = make_leader()
     for command in ("one", "two", "three"):
         node.propose(command)
-    confirm(node, "b", 3)
-    confirm(node, "b", 1)
-    confirm(node, "c", 1)
+    confirm(node, "b", 4)
+    confirm(node, "b", 2)
+    confirm(node, "c", 2)
     refuse(node, "c")
-    assert node.commit_index == 3
+    assert node.commit_index == 4
 
 
 def test_entries_from_an_older_term_are_not_committed_by_counting():
@@ -227,20 +229,20 @@ def test_entries_from_an_older_term_are_not_committed_by_counting():
 def test_older_entries_commit_together_with_an_entry_of_the_current_term():
     node = make_leader(log_terms=(1, 2), term=3)
     confirm(node, "b", 2)
-    assert node.propose("new") == 3
+    assert node.propose("new") == 4
     assert node.commit_index == 0
-    confirm(node, "b", 3)
-    assert node.commit_index == 3
+    confirm(node, "b", 4)
+    assert node.commit_index == 4
 
 
 def test_a_majority_on_an_older_entry_does_not_commit_while_the_current_one_lacks_it():
     node = make_leader(log_terms=(1, 1), peers=FIVE, term=2)
     node.propose("new")
-    confirm(node, "b", 3)
+    confirm(node, "b", 4)
     confirm(node, "c", 2)
     assert node.commit_index == 0
-    confirm(node, "c", 3)
-    assert node.commit_index == 3
+    confirm(node, "c", 4)
+    assert node.commit_index == 4
 
 
 def test_heartbeats_tell_followers_the_commit_point():
@@ -248,18 +250,18 @@ def test_heartbeats_tell_followers_the_commit_point():
     for command in ("one", "two"):
         node.propose(command)
     assert {message.leader_commit for message in next_heartbeats(node).values()} == {0}
-    confirm(node, "b", 2)
+    confirm(node, "b", 3)
     sent = next_heartbeats(node)
-    assert sent["b"].leader_commit == 2
-    assert sent["c"].leader_commit == 2
+    assert sent["b"].leader_commit == 3
+    assert sent["c"].leader_commit == 3
 
 
 def test_a_retry_after_a_refusal_also_carries_the_commit_point():
     node = make_leader(log_terms=(1, 1), term=2)
     node.propose("new")
-    confirm(node, "b", 3)
+    confirm(node, "b", 4)
     [retry] = refuse(node, "c")
-    assert retry.leader_commit == 3
+    assert retry.leader_commit == 4
 
 
 def test_responses_do_not_move_the_commit_point_of_a_follower_or_candidate():
@@ -276,21 +278,21 @@ def test_responses_do_not_move_the_commit_point_of_a_follower_or_candidate():
 def test_stepping_down_keeps_what_was_committed():
     node = make_leader()
     node.propose("one")
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     refuse(node, "b", term=5)
     assert node.role == Role.FOLLOWER
-    assert node.commit_index == 1
+    assert node.commit_index == 2
 
 
 def test_a_leader_elected_again_keeps_what_was_committed():
     node = make_leader()
     node.propose("one")
-    confirm(node, "b", 1)
+    confirm(node, "b", 2)
     refuse(node, "b", term=5)
     start_election(node)
     win_election(node)
-    assert node.commit_index == 1
-    assert {message.leader_commit for message in next_heartbeats(node).values()} == {1}
+    assert node.commit_index == 2
+    assert {message.leader_commit for message in next_heartbeats(node).values()} == {2}
 
 
 def test_a_follower_adopts_the_leader_commit():
