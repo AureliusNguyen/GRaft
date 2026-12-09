@@ -16,7 +16,7 @@ HEARTBEAT_INTERVAL = 3
 FULL_COMMIT_CHECK_EVERY = 20
 
 
-class NodeCrashed(Exception):
+class NodeCrashed(BaseException):
     pass
 
 
@@ -27,7 +27,7 @@ class WatchedTransport(Transport):
 
     def send(self, message):
         self.inner.send(message)
-        self.after_send()
+        self.after_send(message)
 
     def receive(self):
         return self.inner.receive()
@@ -46,6 +46,8 @@ class Cluster:
         self.restarts = {node_id: 0 for node_id in node_ids}
         self.sends_until_crash = {}
         self.crashed = set()
+        self.failed = set()
+        self.sent_log = []
         self.nodes, self.persistences, self.servers = {}, {}, {}
         self.stores = {node_id: MemoryStore() for node_id in node_ids}
         for node_id in node_ids:
@@ -79,12 +81,14 @@ class Cluster:
         saved = persistence.load()
         node.restore(saved)
         assert state_of(node) == saved, f"{node_id} was restored as {state_of(node)} from a file holding {saved}"
-        transport = WatchedTransport(self.network.transport_for(node_id), lambda: self.after_send(node_id))
+        transport = WatchedTransport(self.network.transport_for(node_id), lambda message: self.after_send(node_id, message))
         self.nodes[node_id] = node
         self.persistences[node_id] = persistence
         self.servers[node_id] = Server(node, transport, self.stores[node_id], persistence)
 
-    def after_send(self, node_id):
+    def after_send(self, node_id, message):
+        if self.folder is not None:
+            self.sent_log.append((self.steps, message))
         if node_id not in self.sends_until_crash:
             return
         self.sends_until_crash[node_id] -= 1
@@ -104,11 +108,18 @@ class Cluster:
                 server.step()
             except NodeCrashed:
                 self.crash(node_id, during_a_send=True)
+            if server.failure is not None and node_id not in self.failed:
+                self.failed.add(node_id)
+                self.stopped.add(node_id)
         self.check_safety()
 
     def crash_after_sends(self, node_id, count):
         assert self.folder is not None, "a cluster without a folder cannot crash nodes"
         self.sends_until_crash[node_id] = count
+
+    def break_disk(self, node_id):
+        assert self.folder is not None, "a cluster without a folder cannot break disks"
+        self.persistences[node_id].close()
 
     def crash(self, node_id, during_a_send=False):
         assert self.folder is not None, "a cluster without a folder cannot crash nodes"
@@ -117,7 +128,8 @@ class Cluster:
         self.persistences[node_id].close()
         self.stopped.add(node_id)
         self.crashed.add(node_id)
-        self.check_the_file_holds_what_the_node_promised(node_id, during_a_send)
+        if node_id not in self.failed:
+            self.check_the_file_holds_what_the_node_promised(node_id, during_a_send)
 
     def restart(self, node_id, keep_store=False):
         assert node_id in self.crashed, f"{node_id} is not crashed"
@@ -128,6 +140,7 @@ class Cluster:
         self.commit_seen[node_id] = 0
         self.build(node_id)
         self.crashed.discard(node_id)
+        self.failed.discard(node_id)
         self.stopped.discard(node_id)
 
     def saved_state(self, node_id):
@@ -171,6 +184,7 @@ class Cluster:
 
     def start(self, node_id):
         assert node_id not in self.crashed, f"{node_id} is crashed, restart it instead"
+        assert node_id not in self.failed, f"{node_id} has failed, crash and restart it instead"
         self.stopped.discard(node_id)
 
     def partition(self, *groups):
@@ -233,6 +247,8 @@ class Cluster:
 
     def check_safety(self):
         for node_id, node in self.nodes.items():
+            if node_id in self.failed:
+                continue
             self.check_one_leader_per_term(node_id, node)
             self.check_known_leader(node_id, node)
             self.check_term_never_decreases(node_id, node)
@@ -283,7 +299,9 @@ class Cluster:
         self.log_of_leader[(node_id, node.current_term)] = now
 
     def check_logs_match(self):
-        logs = {node_id: node.log.entries_from(1) for node_id, node in self.nodes.items()}
+        logs = {
+            node_id: node.log.entries_from(1) for node_id, node in self.nodes.items() if node_id not in self.failed
+        }
         node_ids = list(logs)
         for position, first in enumerate(node_ids):
             for second in node_ids[position + 1 :]:

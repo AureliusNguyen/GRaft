@@ -1,4 +1,4 @@
-"""A server saves its node's term, vote and log before it sends a message or applies an entry, and sends nothing when saving fails."""
+"""A server saves its node's term, vote and log before it sends a message or applies an entry, and sends nothing once saving failed."""
 
 import random
 
@@ -302,8 +302,8 @@ def test_a_vote_that_cannot_be_saved_is_never_sent():
     server = make_server()
     server.persistence.error = DiskFailure("disk full")
     server.transport.arriving.append(vote_request("b", term=1))
-    with pytest.raises(DiskFailure):
-        server.step()
+    server.step()
+    assert server.failure == "DiskFailure: disk full"
     assert server.transport.sent == []
     assert server.persistence.load() == SavedState(0, None, ())
 
@@ -312,59 +312,60 @@ def test_entries_that_cannot_be_saved_are_never_confirmed():
     server = make_server()
     server.persistence.error = DiskFailure("disk full")
     server.transport.arriving.append(append_entries("b", 1, 0, 0, (LogEntry(1, "x"),)))
-    with pytest.raises(DiskFailure):
-        server.step()
+    server.step()
+    assert server.failure == "DiskFailure: disk full"
     assert server.transport.sent == []
 
 
 def test_an_election_that_cannot_be_saved_asks_nobody_for_votes():
     server = make_server()
     server.persistence.error = DiskFailure("disk full")
-    with pytest.raises(DiskFailure):
-        for _ in range(3 * TIMEOUT):
-            server.step()
+    for _ in range(3 * TIMEOUT):
+        server.step()
+    assert server.failure == "DiskFailure: disk full"
     assert server.transport.sent == []
 
 
-def test_a_command_that_cannot_be_saved_is_not_sent_applied_or_answered():
+def test_a_command_that_cannot_be_saved_is_not_sent_or_applied_and_is_refused():
     server = make_server(peers=())
     for _ in range(3 * TIMEOUT):
         server.step()
     assert server.node.role == Role.LEADER
     server.persistence.error = DiskFailure("disk full")
     future = server.submit({"op": "set", "key": "x", "value": "1"})
-    with pytest.raises(DiskFailure):
-        server.step()
-    assert not future.done()
+    server.step()
+    assert server.failure == "DiskFailure: disk full"
+    assert future.result(timeout=0)["ok"] is False
+    assert future.result(timeout=0)["error"] == "repair_required"
     assert server.store.last_applied == 1
     assert server.store.snapshot() == {}
 
 
-def test_a_failed_save_is_tried_again_before_anything_else_is_sent():
+def test_entries_whose_save_failed_are_never_confirmed_even_when_the_disk_works_again():
     server = make_server()
     new = (LogEntry(1, "x"), LogEntry(1, "y"))
     server.persistence.error = DiskFailure("disk full")
     server.transport.arriving.append(append_entries("b", 1, 0, 0, new))
-    with pytest.raises(DiskFailure):
-        server.step()
+    server.step()
     assert server.node.log.unsaved_from == 1
 
     server.persistence.error = None
     sent = deliver(server, append_entries("b", 1, 2, 1, (LogEntry(1, "z"),)))
-    assert sent == [AppendEntriesResponse(sender="a", receiver="b", term=1, success=True, match_index=3)]
-    assert server.persistence.saves == [(1, None, 1, new + (LogEntry(1, "z"),))]
+    assert sent == []
+    assert server.persistence.saves == []
+    assert server.persistence.load() == SavedState(0, None, ())
 
 
-def test_a_vote_whose_save_failed_is_saved_by_the_next_step():
+def test_a_vote_whose_save_failed_is_never_saved_or_sent_later():
     server = make_server()
     server.persistence.error = DiskFailure("disk full")
     server.transport.arriving.append(vote_request("b", term=1))
-    with pytest.raises(DiskFailure):
-        server.step()
+    server.step()
 
     server.persistence.error = None
-    server.step()
-    assert server.persistence.saves == [(1, "b", None, ())]
+    for _ in range(3 * TIMEOUT):
+        server.step()
+    assert server.persistence.saves == []
     assert server.transport.sent == []
 
 
@@ -397,8 +398,8 @@ def test_a_vote_that_a_real_file_refused_to_save_is_never_sent(tmp_path):
     server = reopen(path)
     server.persistence.close()
     server.transport.arriving.append(vote_request("b", term=1))
-    with pytest.raises(Exception):
-        server.step()
+    server.step()
+    assert server.failure is not None and "ProgrammingError" in server.failure
     assert server.transport.sent == []
 
     restarted = reopen(path)
@@ -446,8 +447,8 @@ def test_a_node_that_was_not_restored_cannot_overwrite_a_newer_file(tmp_path):
 
     persistence = SQLitePersistence(path)
     server = make_server(make_node(), persistence)
-    with pytest.raises(ValueError):
-        server.step()
+    server.step()
+    assert server.failure is not None and server.failure.startswith("ValueError")
     assert server.transport.sent == []
     assert persistence.load() == SavedState(5, "c", (LogEntry(5, "x"),))
     persistence.close()

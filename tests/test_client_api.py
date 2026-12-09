@@ -220,6 +220,8 @@ def test_status_describes_the_node(leader):
         "last_index": 3,
         "commit_index": 3,
         "last_applied": 3,
+        "health": "ok",
+        "failure": None,
     }
 
 
@@ -440,3 +442,45 @@ def test_a_value_nested_far_too_deep_to_parse_is_refused(leader, opening, closin
     assert len(body) <= MAX_BODY_BYTES
     status, answer, _ = leader.request("PUT", "/kv/x", body)
     assert_refused_and_still_working(leader, status, answer, 400)
+
+
+class FailingPersistence(FakePersistence):
+    def save(self, *arguments):
+        raise OSError("disk full")
+
+
+def test_a_node_that_needs_repair_still_answers_status(started):
+    node = make_node(peers=())
+    node.start_election()
+    broken = started(node)
+    broken.server.persistence.__class__ = FailingPersistence
+    status, answer, _ = broken.put("x", "1")
+    assert status == 503
+    assert answer["ok"] is False and answer["error"] == "repair_required"
+
+    status, body, _ = broken.request("GET", "/status")
+    assert status == 200
+    assert body["health"] == "repair_required"
+    assert body["failure"] == "OSError: disk full"
+    assert body["node_id"] == "a"
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_a_node_that_needs_repair_refuses_every_request_at_once(started, method):
+    node = make_node(peers=())
+    node.start_election()
+    broken = started(node, timeout_seconds=5.0)
+    broken.server.persistence.__class__ = FailingPersistence
+    broken.put("x", "1")
+    began = time.monotonic()
+    status, answer, headers = broken.request(method, "/kv/x", "1")
+    assert time.monotonic() - began < 1.0
+    assert status == 503
+    assert answer["ok"] is False and answer["error"] == "repair_required"
+    assert "Location" not in headers
+
+
+def test_a_healthy_node_says_so_in_its_status(leader):
+    _, body, _ = leader.request("GET", "/status")
+    assert body["health"] == "ok"
+    assert body["failure"] is None

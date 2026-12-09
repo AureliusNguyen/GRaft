@@ -13,13 +13,14 @@ class Server:
         self.persistence = persistence
         saved = persistence.load()
         self.saved_term_and_vote = (saved.current_term, saved.voted_for)
+        self.failure = None
         self.status = self.describe()
                 
     def send_all(self, messages):
         for message in messages:
             self.transport.send(message)
         
-    def step(self):
+    def run_step(self):
         self.propose_submitted()
         messages = self.transport.receive()
         
@@ -34,7 +35,39 @@ class Server:
         self.fail_lost()
         self.apply_commit()
         self.status = self.describe()
-        
+    def step(self):
+        if self.failure is not None:
+            self.transport.receive()
+            self.refuse_everything()
+            return
+
+        try:
+            self.run_step()
+        except Exception as error:
+            self.fail(error)
+    
+    def fail(self, error):
+        self.failure = f"{type(error).__name__}: {error}"
+        self.status = {**self.status, "health": "repair_required", "failure": self.failure}
+        self.refuse_everything()
+    
+    def refuse_everything(self):
+        refusal = {"ok": False, "error": "repair_required", "leader": None}
+
+        for term, future in self.pending.values():
+            future.set_result(refusal)
+
+        self.pending.clear()
+
+        while True:
+            try:
+                command, future = self.submitted.get_nowait()
+            except queue.Empty:
+                return
+
+            if future.set_running_or_notify_cancel():
+                future.set_result(refusal)
+    
     def apply_commit(self):
         while self.store.last_applied < self.node.commit_index:
             index = self.store.last_applied + 1
@@ -88,6 +121,8 @@ class Server:
             "last_index": node.log.last_index,
             "commit_index": node.commit_index,
             "last_applied": self.store.last_applied,
+            "health": "ok",
+            "failure": None,
         }
         
     def save(self):

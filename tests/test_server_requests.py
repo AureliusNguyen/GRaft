@@ -377,6 +377,8 @@ def test_a_new_server_already_describes_its_node():
         "last_index": 0,
         "commit_index": 0,
         "last_applied": 0,
+        "health": "ok",
+        "failure": None,
     }
 
 
@@ -396,6 +398,8 @@ def test_the_status_is_refreshed_by_every_step():
         "last_index": 3,
         "commit_index": 3,
         "last_applied": 3,
+        "health": "ok",
+        "failure": None,
     }
 
 

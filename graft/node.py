@@ -107,7 +107,6 @@ class RaftNode:
             
     def try_to_become_leader(self):
         cluster_size = len(self.peers) + 1
-        
         if len(self.votes_received) * 2 > cluster_size:
             self.role = Role.LEADER
             self.reset_election_timer()
