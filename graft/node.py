@@ -193,6 +193,9 @@ class RaftNode:
         if self.role != Role.LEADER or message.term != self.current_term:
             return []
         
+        if message.success and message.match_index > self.log.last_index:
+            return []
+        
         peer = message.sender
         
         if message.success:
@@ -206,6 +209,12 @@ class RaftNode:
         return [self.append_entries_for(peer)]
     
     def handle(self, message) -> list:
+        if not isinstance(message, (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse)):
+            raise TypeError(f"Not a Raft message: {message!r}")
+
+        if message.receiver != self.node_id or message.sender not in self.peers:
+            return []
+        
         if isinstance(message, RequestVote):
             return self.handle_request_vote(message)
         
@@ -217,9 +226,7 @@ class RaftNode:
         
         if isinstance(message, AppendEntriesResponse):
             return self.handle_append_entries_response(message)
-        
-        raise TypeError(f"Not a Raft message: {message!r}")
-        
+                
     def store_entries(self, prev_log_index, entries):
         for offset, entry in enumerate(entries, start=1):
             index = prev_log_index + offset
