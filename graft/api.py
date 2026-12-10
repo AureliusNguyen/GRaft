@@ -40,15 +40,18 @@ def parse_value(body):
     return value
 
 class ClientApi:
-    def __init__(self, server, node_id, addresses, timeout_seconds=5.0):
+    def __init__(self, server, node_id, addresses, timeout_seconds=5.0, listen_host=None):
         self.server = server
         self.node_id = node_id
         self.addresses = dict(addresses)
         self.timeout_seconds = timeout_seconds
+        self.listen_host = listen_host
         self.http_server = None
 
     def start(self):
-        self.http_server = ThreadingHTTPServer(self.addresses[self.node_id], self.make_handler())
+        host, port = self.addresses[self.node_id]
+        host, port = self.addresses[self.node_id]
+        self.http_server = ThreadingHTTPServer((self.listen_host or host, port), self.make_handler())
         threading.Thread(target=self.http_server.serve_forever, daemon=True).start()
 
     def stop(self):

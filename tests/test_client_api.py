@@ -620,3 +620,30 @@ def test_a_read_on_a_leader_that_cannot_reach_a_majority_times_out_instead_of_an
     status, body, _ = cut_off.request("GET", "/kv/x")
     assert status == 504
     assert body == {"ok": False, "error": "timeout"}
+
+
+def test_the_client_port_can_listen_on_another_host_than_the_one_it_is_known_by():
+    node = make_node(peers=())
+    node.start_election()
+    server = Server(node, SilentTransport(), MemoryStore(), FakePersistence())
+    addresses = free_addresses()
+    port = addresses["a"][1]
+    api = ClientApi(server, "a", {**addresses, "a": ("203.0.113.9", port)}, listen_host=HOST)
+    api.start()
+    try:
+        connection = http.client.HTTPConnection(HOST, port, timeout=5)
+        connection.request("GET", "/status")
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.read())["node_id"] == "a"
+        connection.close()
+    finally:
+        api.stop()
+
+
+def test_a_redirect_uses_the_address_the_leader_is_known_by_not_the_one_it_listens_on(started):
+    follower = started(follower_of("c"))
+    follower.api.addresses["c"] = ("leader.example", 4321)
+    status, _, headers = follower.request("PUT", "/kv/x", "1")
+    assert status == 307
+    assert headers["Location"] == "http://leader.example:4321/kv/x"

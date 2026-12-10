@@ -117,6 +117,7 @@ class RaftNode:
             for peer in self.peers:
                 self.next_index[peer] = self.log.last_index + 1
                 self.match_index[peer] = 0
+                self.acked_round[peer] = 0
             
             self.log.append(LogEntry(term=self.current_term, command=None))
             self.advance_commit_index()

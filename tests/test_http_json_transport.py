@@ -338,3 +338,36 @@ def test_three_nodes_elect_a_leader_over_http_and_replace_it_when_it_stops(addre
     finally:
         for server in servers.values():
             server.transport.stop()
+
+
+def test_a_transport_can_listen_on_another_host_than_the_one_it_is_known_by():
+    addresses = free_addresses()
+    port = addresses["a"][1]
+    known_as = {**addresses, "a": ("203.0.113.9", port)}
+    transport = HttpJsonTransport("a", known_as, listen_host=HOST)
+    transport.start()
+    try:
+        message = RequestVote(sender="b", receiver="a", term=1, last_log_index=0, last_log_term=0)
+        connection = http.client.HTTPConnection(HOST, port, timeout=5)
+        connection.request("POST", "/message", body=serialize(message))
+        assert connection.getresponse().status == 200
+        connection.close()
+        assert wait_for(lambda: transport.receive() == [message])
+    finally:
+        transport.stop()
+
+
+def test_a_transport_listens_on_its_own_address_unless_told_otherwise():
+    addresses = free_addresses()
+    transport = HttpJsonTransport("a", addresses)
+    transport.start()
+    try:
+        assert transport.http_server.server_address == addresses["a"]
+    finally:
+        transport.stop()
+    wide = HttpJsonTransport("a", addresses, listen_host="0.0.0.0")
+    wide.start()
+    try:
+        assert wide.http_server.server_address == ("0.0.0.0", addresses["a"][1])
+    finally:
+        wide.stop()

@@ -1,5 +1,6 @@
 """Three separate processes are created once, elect a leader, replace it when it is killed, and take it back as a follower."""
 
+import json
 import re
 import socket
 import subprocess
@@ -15,28 +16,47 @@ SCRIPT = REPO / "run_node.py"
 NODE_IDS = ("a", "b", "c")
 STATE_LINE = re.compile(r"^node_id: (\w+), role: (follower|candidate|leader), term: (\d+)$")
 WAIT = 20.0
-API_PORT_OFFSET = 100
 
 
-def free_base_port():
-    offsets = [index + shift for shift in (0, API_PORT_OFFSET) for index in range(len(NODE_IDS))]
-    for base in range(20000, 60000, 211):
-        try:
-            for offset in offsets:
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", base + offset))
-        except OSError:
-            continue
-        return base
-    pytest.fail("no free block of ports")
+def free_ports(count):
+    probes = [socket.socket() for _ in range(count)]
+    for probe in probes:
+        probe.bind(("127.0.0.1", 0))
+    ports = [probe.getsockname()[1] for probe in probes]
+    for probe in probes:
+        probe.close()
+    return ports
+
+
+def write_cluster_file(folder, node_ids=NODE_IDS, listen=None):
+    ports = free_ports(2 * len(node_ids))
+    nodes = {}
+    for position, node_id in enumerate(node_ids):
+        nodes[node_id] = {
+            "peer": f"127.0.0.1:{ports[2 * position]}",
+            "client": f"127.0.0.1:{ports[2 * position + 1]}",
+        }
+        if listen is not None:
+            nodes[node_id]["listen"] = listen
+    path = Path(folder) / "cluster.json"
+    path.write_text(json.dumps({"nodes": nodes}))
+    return path
+
+
+def ports_in(cluster_file):
+    nodes = json.loads(Path(cluster_file).read_text())["nodes"]
+    return {
+        node_id: (int(node["peer"].rsplit(":", 1)[1]), int(node["client"].rsplit(":", 1)[1]))
+        for node_id, node in nodes.items()
+    }
 
 
 class NodeProcess:
-    def __init__(self, node_id, base_port, data_dir):
+    def __init__(self, node_id, cluster_file, data_dir):
         self.node_id = node_id
         self.lines = []
         self.process = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "run", node_id, str(base_port), str(data_dir)],
+            [sys.executable, str(SCRIPT), "run", node_id, str(cluster_file), str(data_dir)],
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -71,14 +91,14 @@ def run_script(*arguments):
     )
 
 
-def create_node(node_id, data_dir):
-    result = run_script("create", node_id, data_dir)
+def create_node(node_id, cluster_file, data_dir):
+    result = run_script("create", node_id, cluster_file, data_dir)
     assert result.returncode == 0, f"create {node_id} failed: {result.stdout}{result.stderr}"
 
 
-def create_all(data_dir):
-    for node_id in NODE_IDS:
-        create_node(node_id, data_dir)
+def create_all(cluster_file, data_dir, node_ids=NODE_IDS):
+    for node_id in node_ids:
+        create_node(node_id, cluster_file, data_dir)
 
 
 def files_under(folder):
@@ -113,11 +133,15 @@ def is_stable(nodes):
 
 
 @pytest.fixture
-def cluster(tmp_path):
-    base_port = free_base_port()
-    create_all(tmp_path)
-    nodes = {node_id: NodeProcess(node_id, base_port, tmp_path) for node_id in NODE_IDS}
-    nodes["base_port"] = base_port
+def cluster_file(tmp_path_factory):
+    return write_cluster_file(tmp_path_factory.mktemp("config"))
+
+
+@pytest.fixture
+def cluster(tmp_path, cluster_file):
+    create_all(cluster_file, tmp_path)
+    nodes = {node_id: NodeProcess(node_id, cluster_file, tmp_path) for node_id in NODE_IDS}
+    nodes["cluster_file"] = cluster_file
     nodes["data_dir"] = tmp_path
     yield nodes
     for node in nodes.values():
@@ -142,9 +166,10 @@ def is_listening(port):
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
-def test_nodes_listen_on_the_three_ports_starting_at_the_base_port(cluster):
+def test_every_node_listens_on_both_ports_the_cluster_file_gives_it(cluster):
     nodes = running(cluster)
-    ports = [cluster["base_port"] + offset for offset in range(len(NODE_IDS))]
+    ports = [port for pair in ports_in(cluster["cluster_file"]).values() for port in pair]
+    assert len(set(ports)) == 6
     wait_for(lambda: all(is_listening(port) for port in ports), f"ports {ports} to open", nodes)
 
 
@@ -192,7 +217,7 @@ def test_a_restarted_node_rejoins_as_a_follower(cluster):
     [new_leader] = leaders(survivors)
     new_term = new_leader.state()[1]
 
-    restarted = NodeProcess(old_leader.node_id, cluster["base_port"], cluster["data_dir"])
+    restarted = NodeProcess(old_leader.node_id, cluster["cluster_file"], cluster["data_dir"])
     cluster[old_leader.node_id] = restarted
     everyone = survivors + [restarted]
     wait_for(lambda: is_stable(everyone), "the restarted node to rejoin", everyone)
@@ -201,59 +226,59 @@ def test_a_restarted_node_rejoins_as_a_follower(cluster):
     assert leaders(everyone) == [new_leader]
 
 
-def test_an_unknown_node_id_exits_with_an_error(tmp_path):
-    assert run_script("run", "zzz", free_base_port(), tmp_path).returncode != 0
-    assert run_script("create", "zzz", tmp_path).returncode != 0
+def test_an_unknown_node_id_exits_with_an_error(tmp_path, cluster_file):
+    assert run_script("run", "zzz", cluster_file, tmp_path).returncode != 0
+    assert run_script("create", "zzz", cluster_file, tmp_path).returncode != 0
     assert files_under(tmp_path) == []
 
 
-def test_an_unknown_command_exits_with_an_error(tmp_path):
-    assert run_script("destroy", "a", tmp_path).returncode != 0
-    assert run_script("a", free_base_port(), tmp_path).returncode != 0
+def test_an_unknown_command_exits_with_an_error(tmp_path, cluster_file):
+    assert run_script("destroy", "a", cluster_file, tmp_path).returncode != 0
+    assert run_script("a", cluster_file, tmp_path).returncode != 0
     assert files_under(tmp_path) == []
 
 
-def test_create_makes_the_state_of_one_node_and_then_exits(tmp_path):
-    result = run_script("create", "b", tmp_path)
+def test_create_makes_the_state_of_one_node_and_then_exits(tmp_path, cluster_file):
+    result = run_script("create", "b", cluster_file, tmp_path)
     assert result.returncode == 0
     assert [path.name for path in tmp_path.iterdir()] == ["b"]
     assert (tmp_path / "b" / "raft.db").is_file()
 
 
-def test_create_refuses_a_node_that_already_has_state(tmp_path):
-    create_node("a", tmp_path)
+def test_create_refuses_a_node_that_already_has_state(tmp_path, cluster_file):
+    create_node("a", cluster_file, tmp_path)
     before = (tmp_path / "a" / "raft.db").read_bytes()
-    result = run_script("create", "a", tmp_path)
+    result = run_script("create", "a", cluster_file, tmp_path)
     assert result.returncode != 0
     assert (tmp_path / "a" / "raft.db").read_bytes() == before
 
 
-def test_create_refuses_a_folder_that_holds_leftovers(tmp_path):
+def test_create_refuses_a_folder_that_holds_leftovers(tmp_path, cluster_file):
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "store.db").write_bytes(b"old data")
-    result = run_script("create", "a", tmp_path)
+    result = run_script("create", "a", cluster_file, tmp_path)
     assert result.returncode != 0
     assert files_under(tmp_path) == ["a", "a/store.db"]
     assert (tmp_path / "a" / "store.db").read_bytes() == b"old data"
 
 
-def test_create_accepts_a_folder_that_exists_but_is_empty(tmp_path):
+def test_create_accepts_a_folder_that_exists_but_is_empty(tmp_path, cluster_file):
     (tmp_path / "c").mkdir()
-    create_node("c", tmp_path)
+    create_node("c", cluster_file, tmp_path)
     assert (tmp_path / "c" / "raft.db").is_file()
 
 
-def test_run_refuses_a_node_that_was_never_created_and_creates_nothing(tmp_path):
-    result = run_script("run", "a", free_base_port(), tmp_path)
+def test_run_refuses_a_node_that_was_never_created_and_creates_nothing(tmp_path, cluster_file):
+    result = run_script("run", "a", cluster_file, tmp_path)
     assert result.returncode != 0
     assert "create" in (result.stdout + result.stderr)
     assert files_under(tmp_path) == []
 
 
-def test_run_refuses_a_node_whose_folder_lost_its_state(tmp_path):
+def test_run_refuses_a_node_whose_folder_lost_its_state(tmp_path, cluster_file):
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "store.db").write_bytes(b"old data")
-    result = run_script("run", "a", free_base_port(), tmp_path)
+    result = run_script("run", "a", cluster_file, tmp_path)
     assert result.returncode != 0
     assert files_under(tmp_path) == ["a", "a/store.db"]
 
@@ -272,3 +297,64 @@ def test_a_cluster_does_not_touch_the_default_data_directory(cluster):
     wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
     after = sorted(str(path) for path in default.rglob("*")) if default.exists() else None
     assert after == before
+
+
+def test_a_node_that_the_cluster_file_does_not_name_is_refused(tmp_path, cluster_file):
+    for command in ("create", "run"):
+        result = run_script(command, "d", cluster_file, tmp_path)
+        assert result.returncode != 0
+    assert files_under(tmp_path) == []
+
+
+def test_a_missing_cluster_file_is_an_error_that_names_the_file(tmp_path):
+    for command in ("create", "run"):
+        result = run_script(command, "a", tmp_path / "nowhere.json", tmp_path / "data")
+        assert result.returncode != 0
+        assert "nowhere.json" in (result.stdout + result.stderr)
+        assert "Traceback" not in (result.stdout + result.stderr)
+    assert files_under(tmp_path) == []
+
+
+def test_a_broken_cluster_file_is_an_error_without_a_traceback(tmp_path):
+    broken = tmp_path / "cluster.json"
+    broken.write_text('{"nodes": {"a": {"peer": "127.0.0.1:notaport", "client": "127.0.0.1:1"}}}')
+    for command in ("create", "run"):
+        result = run_script(command, "a", broken, tmp_path / "data")
+        assert result.returncode != 0
+        assert "Traceback" not in (result.stdout + result.stderr)
+    assert not (tmp_path / "data").exists()
+
+
+def test_the_default_cluster_file_describes_three_local_nodes():
+    nodes = json.loads((REPO / "cluster.json").read_text())["nodes"]
+    assert list(nodes) == ["a", "b", "c"]
+    assert ports_in(REPO / "cluster.json") == {"a": (9000, 9100), "b": (9001, 9101), "c": (9002, 9102)}
+
+
+def test_a_cluster_of_five_nodes_is_built_from_its_file_alone(tmp_path):
+    five = ("n1", "n2", "n3", "n4", "n5")
+    cluster_file = write_cluster_file(tmp_path, five)
+    data_dir = tmp_path / "data"
+    create_all(cluster_file, data_dir, five)
+    nodes = [NodeProcess(node_id, cluster_file, data_dir) for node_id in five]
+    try:
+        wait_for(lambda: is_stable(nodes), "a stable leader among five nodes", nodes)
+        [leader] = leaders(nodes)
+        leader.kill()
+        survivors = [node for node in nodes if node is not leader]
+        wait_for(lambda: is_stable(survivors), "a new leader among the four that are left", survivors)
+    finally:
+        for node in nodes:
+            node.kill()
+
+
+def test_nodes_that_listen_on_every_interface_still_form_a_cluster(tmp_path):
+    cluster_file = write_cluster_file(tmp_path, listen="0.0.0.0")
+    data_dir = tmp_path / "data"
+    create_all(cluster_file, data_dir)
+    nodes = [NodeProcess(node_id, cluster_file, data_dir) for node_id in NODE_IDS]
+    try:
+        wait_for(lambda: is_stable(nodes), "a stable leader", nodes)
+    finally:
+        for node in nodes:
+            node.kill()

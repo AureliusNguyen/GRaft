@@ -12,9 +12,10 @@ POLL_SECONDS = 0.02
 PATH = "/message"
 
 class HttpJsonTransport(Transport):
-    def __init__(self, node_id, addresses):
+    def __init__(self, node_id, addresses, listen_host=None):
         self.node_id = node_id
         self.addresses = dict(addresses)
+        self.listen_host = listen_host
         self.inbox = queue.Queue()
         self.outboxes = {
             peer: queue.Queue(maxsize=OUTBOX_SIZE)
@@ -26,7 +27,9 @@ class HttpJsonTransport(Transport):
         
     def start(self):
         self.running = True
-        self.http_server = ThreadingHTTPServer(self.addresses[self.node_id], self.make_handler())
+        host, port = self.addresses[self.node_id]
+        host, port = self.addresses[self.node_id]
+        self.http_server = ThreadingHTTPServer((self.listen_host or host, port), self.make_handler())
         threading.Thread(target=self.http_server.serve_forever, args=(POLL_SECONDS, ), daemon=True).start()
 
         for peer in self.outboxes:

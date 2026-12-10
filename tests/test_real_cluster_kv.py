@@ -8,10 +8,10 @@ import time
 import pytest
 
 from tests.test_real_processes import (
-    API_PORT_OFFSET,
     NODE_IDS,
     NodeProcess,
-    free_base_port,
+    ports_in,
+    write_cluster_file,
     create_all,
     run_script,
     is_stable,
@@ -23,17 +23,17 @@ HOST = "127.0.0.1"
 
 
 class KvCluster:
-    def __init__(self, data_dir):
-        self.base_port = free_base_port()
-        self.data_dir = data_dir
-        create_all(data_dir)
-        self.nodes = {node_id: NodeProcess(node_id, self.base_port, data_dir) for node_id in NODE_IDS}
+    def __init__(self, folder):
+        self.cluster_file = write_cluster_file(folder)
+        self.data_dir = folder / "data"
+        create_all(self.cluster_file, self.data_dir)
+        self.nodes = {node_id: NodeProcess(node_id, self.cluster_file, self.data_dir) for node_id in NODE_IDS}
 
     def running(self):
         return [node for node in self.nodes.values() if node.process.poll() is None]
 
     def api_port(self, node_id):
-        return self.base_port + API_PORT_OFFSET + NODE_IDS.index(node_id)
+        return ports_in(self.cluster_file)[node_id][1]
 
     def request(self, node_id, method, path, body=None):
         connection = http.client.HTTPConnection(HOST, self.api_port(node_id), timeout=10)
@@ -84,7 +84,7 @@ class KvCluster:
             node.kill()
 
     def start(self, node_id):
-        self.nodes[node_id] = NodeProcess(node_id, self.base_port, self.data_dir)
+        self.nodes[node_id] = NodeProcess(node_id, self.cluster_file, self.data_dir)
 
     def restart_all(self):
         self.kill_all()
@@ -302,8 +302,24 @@ def test_a_node_whose_folder_was_wiped_refuses_to_run_and_the_others_carry_on(cl
     cluster.nodes[victim].kill()
     shutil.rmtree(cluster.data_dir / victim)
 
-    result = run_script("run", victim, cluster.base_port, cluster.data_dir)
+    result = run_script("run", victim, cluster.cluster_file, cluster.data_dir)
     assert result.returncode != 0
     assert not (cluster.data_dir / victim).exists()
     assert cluster.put(leader, "y", "2")[:2] == (200, {"ok": True, "value": "2"})
     assert cluster.get(leader, "x")[1] == {"ok": True, "value": "1"}
+
+
+def test_a_cluster_moved_to_new_addresses_keeps_its_data(cluster):
+    leader = cluster.wait_until_stable()
+    assert cluster.put(leader, "x", "kept")[0] == 200
+    cluster.wait_until_all_is_applied(leader)
+    old_ports = ports_in(cluster.cluster_file)
+    cluster.kill_all()
+
+    write_cluster_file(cluster.cluster_file.parent)
+    assert set(ports_in(cluster.cluster_file)[node_id] for node_id in NODE_IDS).isdisjoint(old_ports.values())
+    for node_id in NODE_IDS:
+        cluster.start(node_id)
+    leader = cluster.wait_until_stable()
+    assert cluster.get(leader, "x")[:2] == (200, {"ok": True, "value": "kept"})
+    assert cluster.put(leader, "y", "new")[0] == 200
