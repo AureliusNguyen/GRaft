@@ -18,8 +18,8 @@ from graft.node import RaftNode, Role
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
-from graft.transport.http_json import HttpJsonTransport
-from graft.transport.json_serde import serialize
+from graft.transport.http_json.transport import HttpJsonTransport
+from graft.transport.http_json.serde import serialize
 from tests.fakes import FakePersistence
 
 HOST = "127.0.0.1"

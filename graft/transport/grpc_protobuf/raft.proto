@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package graft;
+
+message LogEntry {
+    int64 term = 1;
+    string command = 2;
+}
+
+message RequestVote {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    int64 last_log_index = 4;
+    int64 last_log_term = 5;
+}
+
+message RequestVoteResponse {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    bool vote_granted = 4;
+}
+
+message AppendEntries {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    int64 prev_log_index = 4;
+    int64 prev_log_term = 5;
+    repeated LogEntry entries = 6;
+    int64 leader_commit = 7;
+    int64 heartbeat_round = 8;
+}
+
+message AppendEntriesResponse {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    bool success = 4;
+    int64 match_index = 5;
+    int64 heartbeat_round = 6;
+}
+
+message Envelope {
+    oneof message {
+        RequestVote request_vote = 1;
+        RequestVoteResponse request_vote_response = 2;
+        AppendEntries append_entries = 3;
+        AppendEntriesResponse append_entries_response = 4;
+    }
+}
+
+message Delivered {
+}
+
+service Raft {
+    rpc Deliver(Envelope) returns (Delivered);
+}

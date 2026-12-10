@@ -52,11 +52,11 @@ def ports_in(cluster_file):
 
 
 class NodeProcess:
-    def __init__(self, node_id, cluster_file, data_dir):
+    def __init__(self, node_id, cluster_file, data_dir, transport=None):
         self.node_id = node_id
         self.lines = []
         self.process = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "run", node_id, str(cluster_file), str(data_dir)],
+            [sys.executable, str(SCRIPT), "run", node_id, str(cluster_file), str(data_dir)] + ([transport] if transport else []),
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -358,3 +358,12 @@ def test_nodes_that_listen_on_every_interface_still_form_a_cluster(tmp_path):
     finally:
         for node in nodes:
             node.kill()
+
+
+def test_an_unknown_transport_is_an_error_that_names_the_known_ones(tmp_path, cluster_file):
+    create_node("a", cluster_file, tmp_path)
+    result = run_script("run", "a", cluster_file, tmp_path, "carrier-pigeon")
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert "http" in output and "grpc" in output
+    assert "Traceback" not in output

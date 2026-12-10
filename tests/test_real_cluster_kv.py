@@ -23,11 +23,14 @@ HOST = "127.0.0.1"
 
 
 class KvCluster:
-    def __init__(self, folder):
+    def __init__(self, folder, transport=None):
+        self.transport = transport
         self.cluster_file = write_cluster_file(folder)
         self.data_dir = folder / "data"
         create_all(self.cluster_file, self.data_dir)
-        self.nodes = {node_id: NodeProcess(node_id, self.cluster_file, self.data_dir) for node_id in NODE_IDS}
+        self.nodes = {
+            node_id: NodeProcess(node_id, self.cluster_file, self.data_dir, transport) for node_id in NODE_IDS
+        }
 
     def running(self):
         return [node for node in self.nodes.values() if node.process.poll() is None]
@@ -84,7 +87,7 @@ class KvCluster:
             node.kill()
 
     def start(self, node_id):
-        self.nodes[node_id] = NodeProcess(node_id, self.cluster_file, self.data_dir)
+        self.nodes[node_id] = NodeProcess(node_id, self.cluster_file, self.data_dir, self.transport)
 
     def restart_all(self):
         self.kill_all()
@@ -323,3 +326,23 @@ def test_a_cluster_moved_to_new_addresses_keeps_its_data(cluster):
     leader = cluster.wait_until_stable()
     assert cluster.get(leader, "x")[:2] == (200, {"ok": True, "value": "kept"})
     assert cluster.put(leader, "y", "new")[0] == 200
+
+
+def test_a_cluster_whose_nodes_talk_over_grpc_serves_data_and_survives_a_full_restart(tmp_path):
+    cluster = KvCluster(tmp_path, transport="grpc")
+    try:
+        leader = cluster.wait_until_stable()
+        assert cluster.put(leader, "x", "over grpc")[:2] == (200, {"ok": True, "value": "over grpc"})
+        assert cluster.get(leader, "x")[:2] == (200, {"ok": True, "value": "over grpc"})
+        cluster.wait_until_all_is_applied(leader)
+
+        cluster.nodes[leader].kill()
+        new_leader = cluster.wait_until_stable()
+        assert new_leader != leader
+        assert cluster.get(new_leader, "x")[1] == {"ok": True, "value": "over grpc"}
+
+        cluster.restart_all()
+        leader = cluster.wait_until_stable()
+        assert cluster.get(leader, "x")[1] == {"ok": True, "value": "over grpc"}
+    finally:
+        cluster.kill_all()

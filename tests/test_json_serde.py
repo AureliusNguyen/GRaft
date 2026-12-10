@@ -11,7 +11,7 @@ from graft.messages import (
     RequestVote,
     RequestVoteResponse,
 )
-from graft.transport.json_serde import deserialize, serialize
+from graft.transport.http_json.serde import deserialize, serialize
 
 MESSAGES = [
     RequestVote(sender="a", receiver="b", term=3, last_log_index=7, last_log_term=2),

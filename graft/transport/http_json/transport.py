@@ -4,7 +4,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from graft.transport.base import Transport
-from graft.transport.json_serde import serialize, deserialize
+from graft.transport.http_json.serde import serialize, deserialize
 
 SEND_TIMEOUT_SECONDS = 0.5
 OUTBOX_SIZE = 1000
