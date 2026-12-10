@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, ClientApi
+from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, MAX_REQUEST_ID_LENGTH, ClientApi
 from graft.log import LogEntry
 from graft.messages import AppendEntries, RequestVoteResponse
 from graft.node import RaftNode, Role
@@ -84,9 +84,9 @@ class Running:
         self.thread.join()
         self.api.stop()
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, headers=None):
         connection = http.client.HTTPConnection(HOST, self.port, timeout=10)
-        connection.request(method, path, body=body)
+        connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
         text = response.read().decode()
         connection.close()
@@ -484,3 +484,104 @@ def test_a_healthy_node_says_so_in_its_status(leader):
     _, body, _ = leader.request("GET", "/status")
     assert body["health"] == "ok"
     assert body["failure"] is None
+
+
+def commands_in_the_log(running):
+    return [entry.command for entry in running.server.node.log.entries_from(1) if entry.command is not None]
+
+
+def put_with_id(running, key, value, request_id, header="Request-Id"):
+    status, body, _ = running.request("PUT", f"/kv/{key}", json.dumps(value), {header: request_id})
+    return status, body
+
+
+def delete_with_id(running, key, request_id):
+    status, body, _ = running.request("DELETE", f"/kv/{key}", None, {"Request-Id": request_id})
+    return status, body
+
+
+def test_the_longest_request_id_is_sensible():
+    assert 36 <= MAX_REQUEST_ID_LENGTH <= 1000
+
+
+def test_a_request_id_travels_with_the_command_into_the_log(leader):
+    assert put_with_id(leader, "x", "1", "7f3a-put") == (200, {"ok": True, "value": "1"})
+    assert delete_with_id(leader, "x", "7f3a-delete") == (200, {"ok": True, "value": "1"})
+    assert commands_in_the_log(leader) == [
+        {"op": "set", "key": "x", "value": "1", "request_id": "7f3a-put"},
+        {"op": "delete", "key": "x", "request_id": "7f3a-delete"},
+    ]
+
+
+def test_a_write_without_a_request_id_carries_none(leader):
+    leader.put("x", "1")
+    leader.request("DELETE", "/kv/x")
+    assert commands_in_the_log(leader) == [
+        {"op": "set", "key": "x", "value": "1"},
+        {"op": "delete", "key": "x"},
+    ]
+
+
+def test_the_header_name_is_not_case_sensitive(leader):
+    put_with_id(leader, "x", "1", "abc", header="request-id")
+    put_with_id(leader, "y", "2", "def", header="REQUEST-ID")
+    assert [command["request_id"] for command in commands_in_the_log(leader)] == ["abc", "def"]
+
+
+def test_a_read_ignores_the_request_id(leader):
+    leader.put("x", "1")
+    status, body, _ = leader.request("GET", "/kv/x", None, {"Request-Id": "abc"})
+    assert (status, body) == (200, {"ok": True, "value": "1"})
+    assert commands_in_the_log(leader)[-1] == {"op": "get", "key": "x"}
+
+
+def test_a_retried_write_gets_the_first_answer_and_does_not_undo_a_later_write(leader):
+    assert put_with_id(leader, "x", "mine", "retry-1") == (200, {"ok": True, "value": "mine"})
+    assert leader.put("x", "someone else")[0] == 200
+    assert put_with_id(leader, "x", "mine", "retry-1") == (200, {"ok": True, "value": "mine"})
+    assert leader.request("GET", "/kv/x")[1] == {"ok": True, "value": "someone else"}
+    assert len(commands_in_the_log(leader)) == 4
+
+
+def test_a_retried_delete_reports_the_value_it_removed_the_first_time(leader):
+    leader.put("x", "old")
+    assert delete_with_id(leader, "x", "retry-2") == (200, {"ok": True, "value": "old"})
+    leader.put("x", "new")
+    assert delete_with_id(leader, "x", "retry-2") == (200, {"ok": True, "value": "old"})
+    assert leader.server.store.snapshot() == {"x": "new"}
+
+
+def test_many_retries_of_one_write_apply_it_once(leader):
+    leader.put("x", "before")
+    answers, lock = [], threading.Lock()
+
+    def client():
+        answer = put_with_id(leader, "x", "after", "same-id")
+        with lock:
+            answers.append(answer)
+
+    threads = [threading.Thread(target=client) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert answers == [(200, {"ok": True, "value": "after"})] * 20
+    leader.put("x", "later")
+    assert put_with_id(leader, "x", "after", "same-id") == (200, {"ok": True, "value": "after"})
+    assert leader.server.store.snapshot() == {"x": "later"}
+
+
+def test_a_request_id_of_the_greatest_length_is_accepted(leader):
+    request_id = "r" * MAX_REQUEST_ID_LENGTH
+    assert put_with_id(leader, "x", "1", request_id) == (200, {"ok": True, "value": "1"})
+    assert commands_in_the_log(leader)[0]["request_id"] == request_id
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+@pytest.mark.parametrize("request_id", ["", "r" * (MAX_REQUEST_ID_LENGTH + 1), "r" * 5000])
+def test_a_request_id_that_is_empty_or_too_long_is_refused(leader, method, request_id):
+    status, answer, _ = leader.request(method, "/kv/x", "1", {"Request-Id": request_id})
+    assert status == 400
+    assert answer["ok"] is False and isinstance(answer["error"], str)
+    assert_nothing_was_proposed(leader)
+    assert leader.put("x", "fine")[0] == 200

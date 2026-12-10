@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from graft.store.base import Store
+from graft.store.base import DEDUP_WINDOW, Store
 
 
 def set_command(key, value):
@@ -240,3 +240,212 @@ def test_two_stores_given_the_same_commands_end_up_identical(new_store, random_r
         ]
         assert all(one == other for one, other in results), f"seed {seed}"
         assert first.snapshot() == second.snapshot(), f"seed {seed}"
+
+
+def with_id(command, request_id):
+    return {**command, "request_id": request_id}
+
+
+def test_the_default_window_for_recognizing_repeats_is_large_but_bounded():
+    assert 1_000 <= DEDUP_WINDOW <= 10_000_000
+
+
+def test_a_command_with_a_request_id_is_executed_like_any_other(new_store):
+    store = new_store()
+    assert store.apply(1, with_id(set_command("x", "1"), "r1")) == {"ok": True, "value": "1"}
+    assert store.apply(2, with_id(get_command("x"), "r2")) == {"ok": True, "value": "1"}
+    assert store.apply(3, with_id(delete_command("x"), "r3")) == {"ok": True, "value": "1"}
+    assert store.snapshot() == {}
+    assert store.last_applied == 3
+
+
+def test_a_repeated_request_is_answered_as_the_first_time_and_not_executed_again(new_store):
+    store = new_store()
+    first = store.apply(1, with_id(set_command("x", "mine"), "r1"))
+    store.apply(2, set_command("x", "someone else"))
+    again = store.apply(3, with_id(set_command("x", "mine"), "r1"))
+    assert again == first == {"ok": True, "value": "mine"}
+    assert store.snapshot() == {"x": "someone else"}
+
+
+def test_a_repeated_request_still_counts_as_applied(new_store):
+    store = new_store()
+    store.apply(1, with_id(set_command("x", "1"), "r1"))
+    store.apply(2, with_id(set_command("x", "1"), "r1"))
+    assert store.last_applied == 2
+    with pytest.raises(ValueError):
+        store.apply(4, set_command("y", "2"))
+
+
+def test_a_repeated_delete_returns_the_value_it_removed_the_first_time(new_store):
+    store = new_store()
+    store.apply(1, set_command("x", "old"))
+    assert store.apply(2, with_id(delete_command("x"), "r1")) == {"ok": True, "value": "old"}
+    store.apply(3, set_command("x", "new"))
+    assert store.apply(4, with_id(delete_command("x"), "r1")) == {"ok": True, "value": "old"}
+    assert store.snapshot() == {"x": "new"}
+
+
+def test_a_repeated_read_returns_what_it_saw_the_first_time(new_store):
+    store = new_store()
+    store.apply(1, set_command("x", "then"))
+    store.apply(2, with_id(get_command("x"), "r1"))
+    store.apply(3, set_command("x", "now"))
+    assert store.apply(4, with_id(get_command("x"), "r1")) == {"ok": True, "value": "then"}
+    assert store.apply(5, get_command("x")) == {"ok": True, "value": "now"}
+
+
+def test_a_request_id_is_remembered_whatever_command_comes_with_it_later(new_store):
+    store = new_store()
+    store.apply(1, with_id(set_command("x", "1"), "r1"))
+    assert store.apply(2, with_id(set_command("y", "different"), "r1")) == {"ok": True, "value": "1"}
+    assert store.apply(3, with_id(delete_command("x"), "r1")) == {"ok": True, "value": "1"}
+    assert store.snapshot() == {"x": "1"}
+
+
+def test_a_request_that_failed_is_answered_with_the_same_error_again(new_store):
+    store = new_store()
+    first = store.apply(1, with_id({"op": "explode", "key": "x"}, "r1"))
+    assert first["ok"] is False
+    assert store.apply(2, with_id(set_command("x", "now valid"), "r1")) == first
+    assert store.snapshot() == {}
+
+
+def test_different_request_ids_do_not_affect_each_other(new_store):
+    store = new_store()
+    for index, request_id in enumerate(["a", "b", "A", "a ", "ab"], start=1):
+        assert store.apply(index, with_id(set_command("x", request_id), request_id)) == {
+            "ok": True,
+            "value": request_id,
+        }
+    assert store.snapshot() == {"x": "ab"}
+
+
+def test_commands_without_a_request_id_are_never_treated_as_repeats(new_store):
+    store = new_store()
+    for index in range(1, 6):
+        store.apply(index, set_command("x", index))
+        assert store.snapshot() == {"x": index}
+
+
+@pytest.mark.parametrize("bad_id", ["", None, 7, 2.5, True, ["r1"], {"id": "r1"}])
+def test_a_request_id_that_is_not_a_filled_string_is_an_error_and_nothing_is_executed(new_store, bad_id):
+    store = new_store()
+    store.apply(1, set_command("x", "kept"))
+    result = store.apply(2, with_id(set_command("x", "changed"), bad_id))
+    assert result["ok"] is False and isinstance(result["error"], str)
+    assert store.snapshot() == {"x": "kept"}
+    assert store.last_applied == 2
+    assert store.apply(3, with_id(set_command("x", "changed"), bad_id))["ok"] is False
+    assert store.snapshot() == {"x": "kept"}
+
+
+def test_changing_an_answer_does_not_change_what_is_remembered(new_store):
+    store = new_store()
+    first = store.apply(1, with_id(set_command("x", {"list": [1, 2]}), "r1"))
+    first["value"]["list"].append(3)
+    first["ok"] = "tampered"
+    again = store.apply(2, with_id(set_command("x", "other"), "r1"))
+    assert again == {"ok": True, "value": {"list": [1, 2]}}
+    again["value"]["list"].append(4)
+    assert store.apply(3, with_id(set_command("x", "other"), "r1")) == {"ok": True, "value": {"list": [1, 2]}}
+
+
+def test_two_stores_remember_their_requests_separately(new_store):
+    first, second = new_store(), new_store()
+    first.apply(1, with_id(set_command("x", "first"), "r1"))
+    assert second.apply(1, with_id(set_command("x", "second"), "r1")) == {"ok": True, "value": "second"}
+    assert second.snapshot() == {"x": "second"}
+
+
+def test_a_request_is_still_recognized_exactly_as_many_entries_later_as_the_memory_is_long(new_store):
+    store = new_store(dedup_window=3)
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    store.apply(2, set_command("x", "other"))
+    store.apply(3, None)
+    assert store.apply(4, with_id(set_command("x", "first"), "r1")) == {"ok": True, "value": "first"}
+    assert store.snapshot() == {"x": "other"}
+
+
+def test_a_request_is_forgotten_one_entry_after_that_and_then_executed_again(new_store):
+    store = new_store(dedup_window=3)
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    store.apply(2, set_command("x", "other"))
+    store.apply(3, None)
+    store.apply(4, None)
+    assert store.apply(5, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": "again"}
+    assert store.snapshot() == {"x": "again"}
+
+
+def test_being_recognized_does_not_make_a_request_remembered_for_longer(new_store):
+    store = new_store(dedup_window=3)
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    assert store.apply(2, with_id(set_command("x", "repeat"), "r1")) == {"ok": True, "value": "first"}
+    assert store.apply(3, with_id(set_command("x", "repeat"), "r1")) == {"ok": True, "value": "first"}
+    assert store.apply(4, with_id(set_command("x", "repeat"), "r1")) == {"ok": True, "value": "first"}
+    assert store.apply(5, with_id(set_command("x", "executed"), "r1")) == {"ok": True, "value": "executed"}
+    assert store.snapshot() == {"x": "executed"}
+
+
+def test_a_request_executed_again_after_being_forgotten_is_remembered_from_then_on(new_store):
+    store = new_store(dedup_window=2)
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    store.apply(2, None)
+    store.apply(3, None)
+    assert store.apply(4, with_id(set_command("x", "second"), "r1")) == {"ok": True, "value": "second"}
+    store.apply(5, set_command("x", "other"))
+    assert store.apply(6, with_id(set_command("x", "third"), "r1")) == {"ok": True, "value": "second"}
+    assert store.apply(7, with_id(set_command("x", "third"), "r1")) == {"ok": True, "value": "third"}
+
+
+def test_only_old_requests_are_forgotten(new_store):
+    store = new_store(dedup_window=3)
+    store.apply(1, with_id(set_command("a", 1), "old"))
+    store.apply(2, None)
+    store.apply(3, with_id(set_command("b", 3), "young"))
+    store.apply(4, None)
+    store.apply(5, with_id(set_command("a", "executed"), "old"))
+    assert store.apply(6, with_id(set_command("b", "ignored"), "young")) == {"ok": True, "value": 3}
+    assert store.snapshot() == {"a": "executed", "b": 3}
+
+
+def test_with_no_memory_every_request_is_executed(new_store):
+    store = new_store(dedup_window=0)
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    assert store.apply(2, with_id(set_command("x", "second"), "r1")) == {"ok": True, "value": "second"}
+    assert store.snapshot() == {"x": "second"}
+
+
+def run_with_requests(store, model, remembered, memory, rng, index):
+    request_id = rng.choice([None, None, "r1", "r2", "r3", "r4", "r5"])
+    key = rng.choice(["x", "y"])
+    command = rng.choice([set_command(key, rng.randint(0, 99)), delete_command(key), get_command(key)])
+    if request_id is not None:
+        command = with_id(command, request_id)
+    known = remembered.get(request_id)
+    if request_id is not None and known is not None and index - known[0] <= memory:
+        expected = known[1]
+    else:
+        if command["op"] == "set":
+            model[key] = command["value"]
+            expected = {"ok": True, "value": command["value"]}
+        elif command["op"] == "delete":
+            expected = {"ok": True, "value": model.pop(key, None)}
+        else:
+            expected = {"ok": True, "value": model.get(key)}
+        if request_id is not None:
+            remembered[request_id] = (index, expected)
+    assert store.apply(index, command) == expected, f"index {index}: {command}"
+    assert store.snapshot() == model, f"index {index}: {command}"
+
+
+@pytest.mark.parametrize("memory", [0, 1, 2, 5, 1000])
+def test_random_requests_match_a_model_that_forgets_after_the_same_distance(new_store, random_runs, memory):
+    for seed in range(max(random_runs // 5, 2)):
+        rng = random.Random(f"{seed}/{memory}")
+        store, model, remembered = new_store(dedup_window=memory), {}, {}
+        try:
+            for index in range(1, 80):
+                run_with_requests(store, model, remembered, memory, rng, index)
+        except AssertionError as error:
+            raise AssertionError(f"seed {seed}, memory {memory}: {error}") from error

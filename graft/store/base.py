@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 
+DEDUP_WINDOW = 10_000
 
 class Store(ABC):
     @abstractmethod

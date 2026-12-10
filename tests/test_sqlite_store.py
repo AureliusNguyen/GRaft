@@ -34,8 +34,8 @@ def new_store(tmp_path):
     numbers = itertools.count()
     opened = []
 
-    def make():
-        store = SQLiteStore(tmp_path / f"store{next(numbers)}.db")
+    def make(**options):
+        store = SQLiteStore(tmp_path / f"store{next(numbers)}.db", **options)
         opened.append(store)
         return store
 
@@ -190,3 +190,72 @@ def test_a_process_killed_while_writing_leaves_data_and_applied_index_in_step(tm
             assert applied > 0, "the writer applied nothing before it was killed"
             newest = max(data.get("counter", 0), data.get("second", 0))
             assert newest == applied, f"data reached index {newest} but the applied index says {applied}"
+
+
+def test_remembered_requests_survive_closing_and_reopening(path):
+    store = SQLiteStore(path)
+    store.apply(1, {"op": "set", "key": "x", "value": [1, {"a": None}], "request_id": "first"})
+    store.apply(2, {"op": "delete", "key": "x", "request_id": "second"})
+    store.close()
+
+    reopened = SQLiteStore(path)
+    assert reopened.apply(3, {"op": "set", "key": "x", "value": "again", "request_id": "first"}) == {
+        "ok": True,
+        "value": [1, {"a": None}],
+    }
+    assert reopened.apply(4, {"op": "delete", "key": "x", "request_id": "second"}) == {
+        "ok": True,
+        "value": [1, {"a": None}],
+    }
+    assert reopened.snapshot() == {}
+    assert reopened.last_applied == 4
+    reopened.close()
+
+
+def test_forgetting_old_requests_continues_correctly_after_reopening(path):
+    store = SQLiteStore(path, dedup_window=3)
+    store.apply(1, {"op": "set", "key": "x", "value": "first", "request_id": "r"})
+    store.apply(2, {"op": "set", "key": "x", "value": "other"})
+    store.close()
+
+    reopened = SQLiteStore(path, dedup_window=3)
+    reopened.apply(3, None)
+    assert reopened.apply(4, {"op": "set", "key": "x", "value": "first", "request_id": "r"}) == {
+        "ok": True,
+        "value": "first",
+    }
+    assert reopened.snapshot() == {"x": "other"}
+    reopened.apply(5, {"op": "set", "key": "x", "value": "first", "request_id": "r"})
+    assert reopened.snapshot() == {"x": "first"}
+    reopened.close()
+
+
+def test_the_data_and_the_memory_of_requests_stay_in_step_when_a_writer_is_killed(tmp_path):
+    script = """
+import sys
+from graft.store.sqlite import SQLiteStore
+
+store = SQLiteStore(sys.argv[1])
+index = store.last_applied
+while True:
+    index += 1
+    store.apply(index, {"op": "set", "key": "counter", "value": index, "request_id": f"request-{index}"})
+    print("writing", flush=True)
+"""
+    for attempt in range(4):
+        path = tmp_path / f"requests{attempt}.db"
+        writer = subprocess.Popen(
+            [sys.executable, "-c", script, str(path)], cwd=REPO, stdout=subprocess.PIPE, text=True
+        )
+        assert writer.stdout.readline().strip() == "writing", "the writer did not start"
+        time.sleep(0.05 + 0.03 * attempt)
+        writer.kill()
+        writer.wait()
+
+        store = SQLiteStore(path)
+        applied = store.last_applied
+        assert applied > 0 and store.snapshot() == {"counter": applied}
+        repeat = {"op": "set", "key": "counter", "value": "repeated", "request_id": f"request-{applied}"}
+        assert store.apply(applied + 1, repeat) == {"ok": True, "value": applied}
+        assert store.snapshot() == {"counter": applied}
+        store.close()

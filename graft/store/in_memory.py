@@ -1,8 +1,12 @@
-from graft.store.base import Store
+from graft.store.base import Store, DEDUP_WINDOW
+import copy
+
 class MemoryStore(Store):
-    def __init__(self):
+    def __init__(self, dedup_window=DEDUP_WINDOW):
         self.data = {}
         self.applied_index = 0
+        self.dedup_window = dedup_window
+        self.requests = {}
         
     @property
     def last_applied(self):
@@ -20,8 +24,35 @@ class MemoryStore(Store):
         
         else:
             self.applied_index = index
+            result = self.answer(index, command)
+            self.forget_old_requests(index)
+            
+            return result
+        
+    def answer(self, index, command):
+        if not isinstance(command, dict) or "request_id" not in command:
             return self.execute(command)
-    
+
+        request_id = command["request_id"]
+        
+        if not isinstance(request_id, str) or request_id == "":
+            return {"ok": False, "error": "Request id must be a filled string"}
+
+        if request_id in self.requests:
+            return copy.deepcopy(self.requests[request_id][1])
+        
+        result = self.execute(command)
+        self.requests[request_id] = (index,copy.deepcopy(result))
+        
+        return result
+
+    def forget_old_requests(self, index):
+        oldest_kept = index - self.dedup_window
+
+        for request_id, (applied_at, result) in list(self.requests.items()):
+            if applied_at <= oldest_kept:
+                del self.requests[request_id] 
+                
     def execute(self, command):
         if command is None:
             return {"ok": True, "value": None}

@@ -8,6 +8,7 @@ POLL_SECONDS = 0.02
 OPERATIONS = {"GET": "get", "PUT": "set", "DELETE": "delete"}
 MAX_BODY_BYTES = 10**6
 MAX_NESTING_DEPTH = 32
+MAX_REQUEST_ID_LENGTH = 100
 
 def refuse_constant(name):
     raise ValueError(f"{name} is not a real number")
@@ -54,7 +55,7 @@ class ClientApi:
         self.http_server.shutdown()
         self.http_server.server_close()
 
-    def respond(self, method, path, body):
+    def respond(self, method, path, body, request_id=None):
         if method == "GET" and path == "/status":
             return 200, self.server.status, {}
 
@@ -71,6 +72,12 @@ class ClientApi:
                 command["value"] = parse_value(body)
             except (ValueError, RecursionError):
                 return 400, {"ok": False, "error": "the body must be JSON"}, {}
+        
+        if method != "GET" and request_id is not None:
+            if not 1 <= len(request_id) <= MAX_REQUEST_ID_LENGTH:
+                return 400, {"ok": False, "error": "bad Request-Id"}, {}
+        
+            command["request_id"] = request_id
             
         return self.run(command, path)
 
@@ -100,7 +107,7 @@ class ClientApi:
         class Handler(BaseHTTPRequestHandler):
             def handle_any(self):
                 body, refusal = self.read_body()
-                status, answer, headers = refusal or api.respond(self.command, self.path, body)
+                status, answer, headers = refusal or api.respond(self.command, self.path, body, self.headers.get("Request-Id"))
                 self.close_connection = True
                 payload = json.dumps(answer).encode()
 

@@ -1,14 +1,16 @@
 import json
 import sqlite3
 
-from graft.store.base import Store
+from graft.store.base import Store, DEDUP_WINDOW
 
 
 class SQLiteStore(Store):
-    def __init__(self, path):
+    def __init__(self, path, dedup_window=DEDUP_WINDOW):
+        self.dedup_window = dedup_window
         self.conn = sqlite3.connect(str(path))
 
         with self.conn:
+            self.conn.execute("create table if not exists requests (request_id text primary key, applied_index integer not null, result text not null)")
             self.conn.execute("create table if not exists data (key text primary key, value text not null)")
             self.conn.execute("create table if not exists progress (id integer primary key check (id = 1), last_applied integer not null)")
             self.conn.execute("insert or ignore into progress values (1, 0)")
@@ -38,7 +40,29 @@ class SQLiteStore(Store):
             # One transaction: the data change and the applied index are saved together or not at all.
             with self.conn:
                 self.conn.execute("update progress set last_applied = ? where id = 1", (index,))
-                return self.execute(command)
+                result = self.answer(index, command)
+                self.conn.execute("delete from requests where applied_index <= ?", (index - self.dedup_window,))
+                
+                return result
+            
+    def answer(self, index, command):
+        if not isinstance(command, dict) or "request_id" not in command:
+            return self.execute(command)
+
+        request_id = command["request_id"]
+
+        if not isinstance(request_id, str) or request_id == "":
+            return {"ok": False, "error": "Request id must be a filled string"}
+
+        row = self.conn.execute("select result from requests where request_id = ?", (request_id,)).fetchone()
+
+        if row is not None:
+            return json.loads(row[0])
+
+        result = self.execute(command)
+        self.conn.execute("insert into requests values (?, ?, ?)", (request_id, index, json.dumps(result)))
+
+        return result
 
     def execute(self, command):
         if command is None:
