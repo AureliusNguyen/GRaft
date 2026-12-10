@@ -1,5 +1,6 @@
 import queue
 from concurrent.futures import Future
+from graft.node import Role
 
 MAX_PROPOSALS_PER_STEP = 100
 
@@ -14,6 +15,8 @@ class Server:
         saved = persistence.load()
         self.saved_term_and_vote = (saved.current_term, saved.voted_for)
         self.failure = None
+        self.reads_submitted = queue.Queue()
+        self.reading = []
         self.status = self.describe()
                 
     def send_all(self, messages):
@@ -22,6 +25,7 @@ class Server:
         
     def run_step(self):
         self.propose_submitted()
+        self.start_reads()
         messages = self.transport.receive()
         
         for message in messages:
@@ -34,6 +38,7 @@ class Server:
         self.send_all(tick_resplies)
         self.fail_lost()
         self.apply_commit()
+        self.answer_reads()
         self.status = self.describe()
     def step(self):
         if self.failure is not None:
@@ -59,14 +64,12 @@ class Server:
 
         self.pending.clear()
 
-        while True:
-            try:
-                command, future = self.submitted.get_nowait()
-            except queue.Empty:
-                return
+        for heartbeat_round, read_index, term, command, future in self.reading:
+            future.set_result(refusal)
 
-            if future.set_running_or_notify_cancel():
-                future.set_result(refusal)
+        self.reading = []
+        self.refuse_queue(self.submitted, refusal)
+        self.refuse_queue(self.reads_submitted, refusal)
     
     def apply_commit(self):
         while self.store.last_applied < self.node.commit_index:
@@ -82,6 +85,60 @@ class Server:
         future = Future()
         self.submitted.put((command, future))
         return future
+    
+    def read(self, command) -> Future:
+        future = Future()
+        self.reads_submitted.put((command, future))
+        return future
+    
+    def refuse_queue(self, waiting, refusal):
+        while True:
+            try:
+                command, future = waiting.get_nowait()
+            except queue.Empty:
+                return
+
+            if future.set_running_or_notify_cancel():
+                future.set_result(refusal)
+    
+    def start_reads(self):
+        if self.reads_submitted.empty():
+            return
+
+        if self.node.role != Role.LEADER:
+            self.refuse_queue(self.reads_submitted, self.refusal("not_leader"))
+            return
+
+        heartbeat_round = self.node.start_read()
+
+        if heartbeat_round is None:
+            return
+
+        read_index = self.node.commit_index
+
+        for _ in range(MAX_PROPOSALS_PER_STEP):
+            try:
+                command, future = self.reads_submitted.get_nowait()
+            except queue.Empty:
+                return
+
+            if future.set_running_or_notify_cancel():
+                self.reading.append((heartbeat_round, read_index, self.node.current_term, command, future)) 
+    
+    def answer_reads(self):
+        still_waiting = []
+
+        for read in self.reading:
+            heartbeat_round, read_index, term, command, future = read
+
+            if self.node.role != Role.LEADER or self.node.current_term != term:
+                future.set_result(self.refusal("not_leader"))
+            elif self.node.confirmed_round() >= heartbeat_round and self.store.last_applied >= read_index:
+                future.set_result(self.store.query(command))
+            else:
+                still_waiting.append(read)
+
+        self.reading = still_waiting
     
     def refusal(self, error):
         return {"ok": False, "error": error, "leader": self.node.leader_id}

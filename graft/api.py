@@ -82,7 +82,7 @@ class ClientApi:
         return self.run(command, path)
 
     def run(self, command, path):
-        future = self.server.submit(command)
+        future = self.server.read(command) if command["op"] == "get" else self.server.submit(command)
 
         try:
             result = future.result(timeout=self.timeout_seconds)

@@ -18,6 +18,9 @@ class NoSnapshot(Store):
     def last_applied(self):
         return 0
 
+    def query(self, command):
+        return None
+
 
 class NoApply(Store):
     @property
@@ -27,10 +30,28 @@ class NoApply(Store):
     def snapshot(self):
         return {}
 
+    def query(self, command):
+        return None
+
 
 class NoLastApplied(Store):
     def apply(self, index, command):
         return None
+
+    def snapshot(self):
+        return {}
+
+    def query(self, command):
+        return None
+
+
+class NoQuery(Store):
+    def apply(self, index, command):
+        return None
+
+    @property
+    def last_applied(self):
+        return 0
 
     def snapshot(self):
         return {}
@@ -51,13 +72,16 @@ class Complete(Store):
     def snapshot(self):
         return {"applied": len(self.applied)}
 
+    def query(self, command):
+        return f"answer to {command}"
+
 
 def test_the_interface_itself_cannot_be_created():
     with pytest.raises(TypeError):
         Store()
 
 
-@pytest.mark.parametrize("incomplete", [OnlyApplies, NoSnapshot, NoApply, NoLastApplied])
+@pytest.mark.parametrize("incomplete", [OnlyApplies, NoSnapshot, NoApply, NoLastApplied, NoQuery])
 def test_a_store_missing_a_required_part_cannot_be_created(incomplete):
     with pytest.raises(TypeError):
         incomplete()
@@ -70,3 +94,4 @@ def test_a_complete_store_can_be_created_and_used():
     assert store.apply(1, "x") == "done"
     assert store.last_applied == 1
     assert store.snapshot() == {"applied": 1}
+    assert store.query("q") == "answer to q"

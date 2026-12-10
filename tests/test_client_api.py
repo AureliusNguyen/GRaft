@@ -532,7 +532,7 @@ def test_a_read_ignores_the_request_id(leader):
     leader.put("x", "1")
     status, body, _ = leader.request("GET", "/kv/x", None, {"Request-Id": "abc"})
     assert (status, body) == (200, {"ok": True, "value": "1"})
-    assert commands_in_the_log(leader)[-1] == {"op": "get", "key": "x"}
+    assert commands_in_the_log(leader) == [{"op": "set", "key": "x", "value": "1"}]
 
 
 def test_a_retried_write_gets_the_first_answer_and_does_not_undo_a_later_write(leader):
@@ -540,7 +540,7 @@ def test_a_retried_write_gets_the_first_answer_and_does_not_undo_a_later_write(l
     assert leader.put("x", "someone else")[0] == 200
     assert put_with_id(leader, "x", "mine", "retry-1") == (200, {"ok": True, "value": "mine"})
     assert leader.request("GET", "/kv/x")[1] == {"ok": True, "value": "someone else"}
-    assert len(commands_in_the_log(leader)) == 4
+    assert len(commands_in_the_log(leader)) == 3
 
 
 def test_a_retried_delete_reports_the_value_it_removed_the_first_time(leader):
@@ -585,3 +585,38 @@ def test_a_request_id_that_is_empty_or_too_long_is_refused(leader, method, reque
     assert answer["ok"] is False and isinstance(answer["error"], str)
     assert_nothing_was_proposed(leader)
     assert leader.put("x", "fine")[0] == 200
+
+
+def test_a_read_adds_nothing_to_the_log(leader):
+    leader.put("x", "1")
+    before = leader.server.node.log.entries_from(1)
+    for _ in range(5):
+        assert leader.request("GET", "/kv/x")[:2] == (200, {"ok": True, "value": "1"})
+        assert leader.request("GET", "/kv/missing")[:2] == (200, {"ok": True, "value": None})
+    assert leader.server.node.log.entries_from(1) == before
+    assert leader.server.status["last_index"] == len(before)
+
+
+def test_a_read_sees_a_write_that_was_answered_before_it(leader):
+    for number in range(20):
+        assert leader.put("counter", number)[0] == 200
+        assert leader.request("GET", "/kv/counter")[1] == {"ok": True, "value": number}
+    assert leader.request("DELETE", "/kv/counter")[0] == 200
+    assert leader.request("GET", "/kv/counter")[1] == {"ok": True, "value": None}
+
+
+def test_a_read_on_a_follower_is_sent_to_the_leader(started):
+    follower = started(follower_of("c"))
+    status, body, headers = follower.request("GET", "/kv/x")
+    assert status == 307
+    assert body == {"ok": False, "error": "not_leader", "leader": "c"}
+    assert headers["Location"].endswith("/kv/x")
+
+
+def test_a_read_on_a_leader_that_cannot_reach_a_majority_times_out_instead_of_answering(started):
+    node = make_node(peers=("b", "c"))
+    become_leader(node)
+    cut_off = started(node, timeout_seconds=0.3)
+    status, body, _ = cut_off.request("GET", "/kv/x")
+    assert status == 504
+    assert body == {"ok": False, "error": "timeout"}

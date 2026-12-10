@@ -15,4 +15,7 @@ class Store(ABC):
     @abstractmethod
     def snapshot(self) -> dict:
         ...
-        
+    
+    @abstractmethod
+    def query(self, command):
+        ...

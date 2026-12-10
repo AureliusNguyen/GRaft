@@ -25,6 +25,8 @@ class RaftNode:
         self.match_index = {}
         self.commit_index = 0
         self.leader_id = None
+        self.heartbeat_round = 0
+        self.acked_round = {peer: 0 for peer in self.peers}
         
         self.reset_election_timer()
 
@@ -38,7 +40,7 @@ class RaftNode:
             if self.heartbeat_ticks_remaining > 0:
                 return []
             
-            return self.send_hearbeat()
+            return self.send_heartbeat()
 
         self.ticks_remaining -= 1
         
@@ -119,11 +121,11 @@ class RaftNode:
             self.log.append(LogEntry(term=self.current_term, command=None))
             self.advance_commit_index()
             
-            return self.send_hearbeat()
+            return self.send_heartbeat()
             
         return []
 
-    def send_hearbeat(self) -> list:
+    def send_heartbeat(self) -> list:
         self.heartbeat_ticks_remaining = self.heartbeat_interval
         heartbeats = []
         
@@ -136,7 +138,8 @@ class RaftNode:
         prev_log_index = self.next_index[peer] - 1
         prev_log_term = self.log.term_at(prev_log_index)
         entries = tuple(self.log.entries_from(self.next_index[peer]))
-        return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries, leader_commit=self.commit_index)
+        
+        return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries, leader_commit=self.commit_index, heartbeat_round=self.heartbeat_round)
     
     def propose(self, command):
         if self.role != Role.LEADER:
@@ -170,7 +173,7 @@ class RaftNode:
         else:
             match_index = 0
             
-        return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, success, match_index)]
+        return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, success, match_index, message.heartbeat_round)]
     
     def advance_commit_index(self):
         for index in range(self.log.last_index, self.commit_index, -1):
@@ -196,6 +199,10 @@ class RaftNode:
         if message.success and message.match_index > self.log.last_index:
             return []
         
+        if message.heartbeat_round > self.heartbeat_round:
+            return []
+        
+        self.acked_round[message.sender] = max(self.acked_round[message.sender], message.heartbeat_round)
         peer = message.sender
         
         if message.success:
@@ -248,5 +255,21 @@ class RaftNode:
             self.log.append(entry)
             
         self.log.mark_saved()
-        
     
+    def start_read(self):
+        if self.role != Role.LEADER:
+            return None
+
+        if self.log.term_at(self.commit_index) != self.current_term:
+            return None
+
+        self.heartbeat_round += 1
+        self.heartbeat_ticks_remaining = 1
+
+        return self.heartbeat_round
+
+    def confirmed_round(self):
+        rounds = sorted([self.heartbeat_round] + [self.acked_round[peer] for peer in self.peers], reverse=True)
+
+        return rounds[(len(self.peers) + 1) // 2]
+        

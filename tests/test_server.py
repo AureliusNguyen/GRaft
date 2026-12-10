@@ -72,6 +72,9 @@ class FakeStore(Store):
     def snapshot(self):
         return {}
 
+    def query(self, command):
+        return {"ok": True, "value": None}
+
 
 def make_server(arriving=(), already_applied=0, **node_options):
     journal = []

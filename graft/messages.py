@@ -26,6 +26,7 @@ class AppendEntries:
     prev_log_term: int
     entries: tuple
     leader_commit: int
+    heartbeat_round: int = 0
     
 @dataclass(frozen=True)
 class AppendEntriesResponse:
@@ -34,4 +35,5 @@ class AppendEntriesResponse:
     term: int
     success: bool
     match_index: int
+    heartbeat_round: int = 0
 

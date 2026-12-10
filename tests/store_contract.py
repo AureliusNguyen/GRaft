@@ -449,3 +449,97 @@ def test_random_requests_match_a_model_that_forgets_after_the_same_distance(new_
                 run_with_requests(store, model, remembered, memory, rng, index)
         except AssertionError as error:
             raise AssertionError(f"seed {seed}, memory {memory}: {error}") from error
+
+
+def test_a_query_returns_the_value_of_a_key(new_store):
+    store = store_with(new_store, set_command("x", {"nested": [1, 2]}), set_command("y", 5))
+    assert store.query(get_command("x")) == {"ok": True, "value": {"nested": [1, 2]}}
+    assert store.query(get_command("y")) == {"ok": True, "value": 5}
+
+
+def test_a_query_for_a_missing_or_deleted_key_returns_none(new_store):
+    store = store_with(new_store, set_command("x", "1"), delete_command("x"))
+    assert store.query(get_command("x")) == {"ok": True, "value": None}
+    assert store.query(get_command("never set")) == {"ok": True, "value": None}
+    assert new_store().query(get_command("x")) == {"ok": True, "value": None}
+
+
+def test_a_query_sees_the_newest_applied_value(new_store):
+    store = new_store()
+    for index in range(1, 6):
+        store.apply(index, set_command("x", index))
+        assert store.query(get_command("x")) == {"ok": True, "value": index}
+
+
+def test_a_query_does_not_count_as_applied_and_changes_nothing(new_store):
+    store = store_with(new_store, set_command("x", "1"))
+    for _ in range(5):
+        store.query(get_command("x"))
+        store.query(get_command("y"))
+    assert store.last_applied == 1
+    assert store.snapshot() == {"x": "1"}
+    assert store.apply(2, set_command("y", "2")) == {"ok": True, "value": "2"}
+
+
+@pytest.mark.parametrize(
+    "not_a_read",
+    [
+        {"op": "set", "key": "x", "value": "changed"},
+        {"op": "delete", "key": "x"},
+        {"op": "explode", "key": "x"},
+        {"key": "x"},
+        {"op": "get"},
+        {"op": "get", "key": 7},
+        {"op": "get", "key": None},
+        {},
+        None,
+        "get x",
+        ["get", "x"],
+        7,
+    ],
+)
+def test_a_query_that_is_not_a_read_of_one_key_is_an_error_and_changes_nothing(new_store, not_a_read):
+    store = store_with(new_store, set_command("x", "kept"))
+    result = store.query(not_a_read)
+    assert result["ok"] is False and isinstance(result["error"], str)
+    assert store.snapshot() == {"x": "kept"}
+    assert store.last_applied == 1
+
+
+def test_a_query_takes_no_notice_of_a_request_id(new_store):
+    store = new_store()
+    store.apply(1, with_id(set_command("x", "first"), "r1"))
+    assert store.query(with_id(get_command("x"), "r1")) == {"ok": True, "value": "first"}
+    store.apply(2, set_command("x", "second"))
+    assert store.query(with_id(get_command("x"), "r1")) == {"ok": True, "value": "second"}
+    assert store.query(with_id(get_command("x"), "")) == {"ok": True, "value": "second"}
+    assert store.apply(3, with_id(set_command("x", "ignored"), "r1")) == {"ok": True, "value": "first"}
+
+
+def test_a_query_is_not_remembered_as_a_request(new_store):
+    store = new_store()
+    store.query(with_id(get_command("x"), "r1"))
+    assert store.apply(1, with_id(set_command("x", "written"), "r1")) == {"ok": True, "value": "written"}
+    assert store.snapshot() == {"x": "written"}
+
+
+def test_changing_the_answer_to_a_query_does_not_change_the_store(new_store):
+    store = store_with(new_store, set_command("x", {"list": [1, 2]}))
+    answer = store.query(get_command("x"))
+    answer["value"]["list"].append(3)
+    answer["ok"] = "tampered"
+    assert store.query(get_command("x")) == {"ok": True, "value": {"list": [1, 2]}}
+    assert store.snapshot() == {"x": {"list": [1, 2]}}
+
+
+def test_queries_agree_with_the_snapshot_through_random_commands(new_store, random_runs):
+    for seed in range(max(random_runs // 4, 2)):
+        rng = random.Random(seed)
+        store = new_store()
+        for index in range(1, 40):
+            key = rng.choice(["x", "y", "z"])
+            command = rng.choice([set_command(key, rng.randint(0, 99)), delete_command(key), get_command(key)])
+            store.apply(index, command)
+            for asked in ("x", "y", "z"):
+                assert store.query(get_command(asked)) == {"ok": True, "value": store.snapshot().get(asked)}
+            assert store.last_applied == index

@@ -63,6 +63,12 @@ class SQLiteStore(Store):
         self.conn.execute("insert into requests values (?, ?, ?)", (request_id, index, json.dumps(result)))
 
         return result
+    
+    def query(self, command):
+        if not isinstance(command, dict) or command.get("op") != "get" or not isinstance(command.get("key"), str):
+            return {"ok": False, "error": "A query must read one key"}
+
+        return {"ok": True, "value": self.read(command["key"])}
 
     def execute(self, command):
         if command is None:

@@ -83,6 +83,7 @@ def test_serialized_append_entries():
         "prev_log_term": 0,
         "entries": [],
         "leader_commit": 0,
+        "heartbeat_round": 0,
     }
 
 
@@ -111,6 +112,7 @@ def test_serialized_append_entries_response():
         "term": 6,
         "success": False,
         "match_index": 0,
+        "heartbeat_round": 0,
     }
 
 
@@ -130,7 +132,7 @@ def test_deserialize_reverses_serialize(message):
 def test_deserialize_reads_hand_written_json():
     text = (
         '{"term": 5, "receiver": "c",   "sender": "a", "type": "AppendEntries",'
-        ' "entries": [], "prev_log_term": 0, "prev_log_index": 0, "leader_commit": 0}'
+        ' "entries": [], "prev_log_term": 0, "prev_log_index": 0, "leader_commit": 0, "heartbeat_round": 0}'
     )
     assert deserialize(text) == AppendEntries(sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)
 
@@ -231,6 +233,7 @@ APPEND = {
     "prev_log_term": 2,
     "entries": [{"term": 4, "command": "set x 1"}, {"term": 5, "command": "set y 2"}],
     "leader_commit": 2,
+    "heartbeat_round": 0,
 }
 
 
@@ -319,3 +322,27 @@ def test_deserialize_rejects_append_entries_without_a_leader_commit():
 
 def test_deserialized_append_entries_keeps_its_leader_commit():
     assert deserialize(json.dumps(APPEND)).leader_commit == 2
+
+
+def test_the_round_number_survives_the_trip_in_both_directions():
+    request = AppendEntries(
+        sender="a", receiver="c", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0, heartbeat_round=41
+    )
+    answer = AppendEntriesResponse(sender="c", receiver="a", term=5, success=True, match_index=0, heartbeat_round=41)
+    assert json.loads(serialize(request))["heartbeat_round"] == 41
+    assert json.loads(serialize(answer))["heartbeat_round"] == 41
+    assert deserialize(serialize(request)) == request
+    assert deserialize(serialize(answer)) == answer
+    assert deserialize(serialize(request)).heartbeat_round == 41
+
+
+@pytest.mark.parametrize("heartbeat_round", ["3", 3.5, True, None, [3]])
+def test_deserialize_rejects_a_round_that_is_not_a_whole_number(heartbeat_round):
+    with pytest.raises(ValueError):
+        deserialize(json.dumps({**APPEND, "heartbeat_round": heartbeat_round}))
+
+
+def test_deserialize_rejects_append_entries_without_a_round():
+    without = {name: value for name, value in APPEND.items() if name != "heartbeat_round"}
+    with pytest.raises(ValueError):
+        deserialize(json.dumps(without))

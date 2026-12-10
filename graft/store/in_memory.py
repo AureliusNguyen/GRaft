@@ -52,7 +52,13 @@ class MemoryStore(Store):
         for request_id, (applied_at, result) in list(self.requests.items()):
             if applied_at <= oldest_kept:
                 del self.requests[request_id] 
-                
+    
+    def query(self, command):
+        if not isinstance(command, dict) or command.get("op") != "get" or not isinstance(command.get("key"), str):
+            return {"ok": False, "error": "A query must read one key"}
+        
+        return {"ok": True, "value": copy.deepcopy(self.data.get(command["key"]))}
+              
     def execute(self, command):
         if command is None:
             return {"ok": True, "value": None}
