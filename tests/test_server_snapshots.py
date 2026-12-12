@@ -154,7 +154,7 @@ def test_a_snapshot_is_taken_once_the_threshold_of_applied_entries_is_reached():
     assert server.store.last_applied == THRESHOLD
     assert (server.node.log.snapshot_index, server.node.log.snapshot_term) == (THRESHOLD, server.node.current_term)
     assert server.node.log.last_index == THRESHOLD
-    assert server.node.snapshot == server.store.take_snapshot()
+    assert {**server.node.snapshot, **server.store.take_snapshot()} == server.node.snapshot
     assert server.node.snapshot["last_applied"] == THRESHOLD
     assert server.node.snapshot["data"] == {f"k{value}": value for value in range(THRESHOLD - 1)}
 

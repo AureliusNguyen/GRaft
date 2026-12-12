@@ -8,11 +8,26 @@ class Role(Enum):
     CANDIDATE = "candidate"
     LEADER = "leader"
     PRE_CANDIDATE = "pre_candidate"
+    
+def is_configuration(command):
+    if not isinstance(command, dict) or command.get("op") != "configuration":
+        return False
+    
+    members = command.get("members")
+    
+    if not isinstance(members, list) or not members or len(set(map(str, members))) != len(members):
+        return False
+    
+    return all(isinstance(member, str) and member != "" for member in members)
 
 class RaftNode:
-    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random, pre_vote: bool = False):
+    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random, pre_vote: bool = False, joining: bool = False, non_voters=(), ):
         self.node_id = node_id
+        self.initial_members = list(peers) if joining else [node_id, *peers]
+        self.members = list(self.initial_members)
         self.peers = peers
+        self.known_nodes = (set(peers) | set(non_voters)) - {node_id}
+        self.configuration_index = 0
         self.election_timeout = election_timeout
         self.rng = rng
         self.role = Role.FOLLOWER
@@ -45,6 +60,8 @@ class RaftNode:
             
             return self.send_heartbeat()
 
+        if self.node_id not in self.members:
+            return []
         self.ticks_remaining -= 1
         
         if self.ticks_remaining > 0:
@@ -56,7 +73,7 @@ class RaftNode:
         return self.start_election()
     
     def has_majority(self, voters):
-        return len(voters) * 2 > len(self.peers) + 1
+        return len(set(voters) & set(self.members)) * 2 > len(self.members)
     
     def start_pre_vote(self):
         self.role = Role.PRE_CANDIDATE
@@ -152,8 +169,7 @@ class RaftNode:
         return []
             
     def try_to_become_leader(self):
-        cluster_size = len(self.peers) + 1
-        if len(self.votes_received) * 2 > cluster_size:
+        if self.has_majority(self.votes_received):
             self.role = Role.LEADER
             self.reset_election_timer()
             self.leader_id = self.node_id
@@ -228,15 +244,16 @@ class RaftNode:
             if self.log.term_at(index) != self.current_term:
                 break
             
-            holders = 1
-            
-            for peer in self.peers:
-                if self.match_index[peer] >= index:
-                    holders += 1
+            holders = [self.node_id] + [peer for peer in self.peers if self.match_index[peer] >= index]
                     
-            if holders * 2 > len(self.peers) + 1:
+            if self.has_majority(holders):
                 self.commit_index = index
                 break
+            
+
+        if self.node_id not in self.members and self.commit_index >= self.configuration_index:
+            self.role = Role.FOLLOWER
+            self.leader_id = None
     
     def handle_append_entries_response(self, message: AppendEntriesResponse) -> list:
         self.catch_up(message.term)
@@ -270,10 +287,16 @@ class RaftNode:
             # conflict: we have an entry at index, and its term differs from entry.term
             if index <= self.log.last_index and not self.log.matches(index, entry.term):
                 self.log.truncate_from(index)
+                self.refresh_members()
                 
             # missing: we don't have an entry at index, meaning the index is past the end of our log
             if index > self.log.last_index:
                 self.log.append(entry)
+                
+                if is_configuration(entry.command):
+                    self.set_members(entry.command["members"], index)
+                    
+            self.refresh_members()
     
     def restore(self, state):
         self.current_term = state.current_term
@@ -287,10 +310,12 @@ class RaftNode:
         self.log.mark_saved()
         self.snapshot = state.snapshot
         self.commit_index = state.snapshot_index
+        self.refresh_members()
     
     def compact(self, index, snapshot):
+        members = self.members_at(index)
         self.log.compact(index)
-        self.snapshot = snapshot
+        self.snapshot = {**snapshot, "members": members}
         
     def is_believable(self, message):
         snapshot = message.snapshot
@@ -302,6 +327,9 @@ class RaftNode:
             return False
         
         data, requests = snapshot.get("data"), snapshot.get("requests")
+        
+        if "members" in snapshot and not is_configuration({"op": "configuration", "members": snapshot["members"]}):
+            return False
         
         if snapshot["last_applied"] != message.snapshot_index or not isinstance(data, dict) or not isinstance(requests, dict):
             return False
@@ -332,6 +360,7 @@ class RaftNode:
             self.log.install_snapshot(message.snapshot_index, message.snapshot_term)
             self.snapshot = message.snapshot
             self.commit_index = message.snapshot_index
+            self.refresh_members()
 
         return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, True, message.snapshot_index, message.heartbeat_round)]
     
@@ -348,9 +377,9 @@ class RaftNode:
         return self.heartbeat_round
 
     def confirmed_round(self):
-        rounds = sorted([self.heartbeat_round] + [self.acked_round[peer] for peer in self.peers], reverse=True)
+        rounds = [self.heartbeat_round if member == self.node_id else self.acked_round[member] for member in self.members]
 
-        return rounds[(len(self.peers) + 1) // 2]
+        return sorted(rounds, reverse=True)[len(self.members) // 2]
 
     HANDLERS = {
         RequestVote: handle_request_vote,
@@ -361,6 +390,8 @@ class RaftNode:
         PreVote: handle_pre_vote,
         PreVoteResponse: handle_pre_vote_response,
     }
+    
+    REPLIES = (RequestVoteResponse, PreVoteResponse, AppendEntriesResponse)
 
     def handle(self, message) -> list:
         handler = self.HANDLERS.get(type(message))
@@ -368,7 +399,60 @@ class RaftNode:
         if handler is None:
             raise TypeError(f"Not a Raft message: {message!r}")
 
-        if message.receiver != self.node_id or message.sender not in self.peers:
+        if message.receiver != self.node_id or message.sender not in self.known_nodes:
+            return []
+        
+        if isinstance(message, self.REPLIES) and message.sender not in self.peers:
             return []
 
         return handler(self, message)
+
+    def set_members(self, members, index):
+        self.members = list(members)
+        self.peers = [member for member in self.members if member != self.node_id]
+        self.configuration_index = index
+
+        for peer in self.peers:
+            self.acked_round.setdefault(peer, 0)
+            self.next_index.setdefault(peer, self.log.snapshot_index + 1)
+            self.match_index.setdefault(peer, 0)
+
+    def refresh_members(self):
+        for index in range(self.log.last_index, self.log.snapshot_index, -1):
+            command = self.log.entry_at(index).command
+
+            if is_configuration(command):
+                return self.set_members(command["members"], index)
+
+        if self.snapshot is not None and "members" in self.snapshot:
+            return self.set_members(self.snapshot["members"], self.log.snapshot_index)
+
+        self.set_members(self.initial_members, 0)
+
+    def members_at(self, index):
+        for earlier in range(min(index, self.log.last_index), self.log.snapshot_index, -1):
+            command = self.log.entry_at(earlier).command
+
+            if is_configuration(command):
+                return list(command["members"])
+
+        if self.snapshot is not None and "members" in self.snapshot:
+            return list(self.snapshot["members"])
+
+        return list(self.initial_members)
+
+    def propose_configuration(self, members):
+        if self.role != Role.LEADER:
+            return None
+
+        if not is_configuration({"op": "configuration", "members": members}) or len(set(members) ^ set(self.members)) != 1 or not set(members) <= self.known_nodes | {self.node_id}:
+            raise ValueError("A configuration change adds or removes exactly one known node")
+
+        if self.configuration_index > self.commit_index or self.log.term_at(self.commit_index) != self.current_term:
+            raise ValueError("Another configuration change is not committed yet")
+
+        index = self.log.append(LogEntry(term=self.current_term, command={"op": "configuration", "members": list(members)}))
+        self.set_members(members, index)
+        self.advance_commit_index()
+
+        return index

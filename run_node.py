@@ -48,9 +48,19 @@ def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
     peer_addresses = {peer: member.peer for peer, member in configuration.items()}
     client_addresses = {peer: member.client for peer, member in configuration.items()}
     listen_host = configuration[node_id].listen
-    peers = [peer for peer in configuration if peer != node_id]
+    peers = [peer for peer, member in configuration.items() if peer != node_id and not member.joining]
+    non_voters = [peer for peer, member in configuration.items() if peer != node_id and member.joining]
 
-    raft_node = RaftNode(node_id=node_id, peers=peers, election_timeout=ELECTION_TIMEOUT, heartbeat_interval=HEARTBEAT_INTERVAL, rng=random.Random(), pre_vote=PRE_VOTE)
+    raft_node = RaftNode(
+        node_id=node_id,
+        peers=peers,
+        election_timeout=ELECTION_TIMEOUT,
+        heartbeat_interval=HEARTBEAT_INTERVAL,
+        rng=random.Random(),
+        pre_vote=PRE_VOTE,
+        joining=configuration[node_id].joining,
+        non_voters=non_voters,
+    )
     transport = TRANSPORTS[transport_name](node_id=node_id, addresses=peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())
     server = Server(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)

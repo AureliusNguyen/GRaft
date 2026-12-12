@@ -162,3 +162,29 @@ def test_the_error_names_the_file(tmp_path):
     with pytest.raises(ValueError) as error:
         load_configuration(path)
     assert "cluster.json" in str(error.value)
+
+
+def test_a_node_is_a_member_from_the_start_unless_it_is_marked_as_joining(tmp_path):
+    content = three_nodes()
+    content["nodes"]["d"] = {"peer": "10.0.4.10:9000", "client": "10.0.4.10:9100", "joining": True}
+    content["nodes"]["c"]["joining"] = False
+    configuration = load_configuration(write(tmp_path, content))
+    assert {node_id: member.joining for node_id, member in configuration.items()} == {"a": False, "b": False, "c": False, "d": True}
+    assert configuration["d"] == Member(peer=("10.0.4.10", 9000), client=("10.0.4.10", 9100), listen=None, joining=True)
+    assert configuration["a"] == Member(peer=("10.0.1.10", 9000), client=("10.0.1.10", 9100), listen=None)
+
+
+@pytest.mark.parametrize("mark", ["true", "yes", 1, 0, None, [], {}])
+def test_a_joining_mark_that_is_not_true_or_false_is_refused(tmp_path, mark):
+    content = three_nodes()
+    content["nodes"]["c"]["joining"] = mark
+    with pytest.raises(ValueError, match="c"):
+        load_configuration(write(tmp_path, content))
+
+
+def test_a_file_in_which_every_node_is_joining_is_refused(tmp_path):
+    content = three_nodes()
+    for node in content["nodes"].values():
+        node["joining"] = True
+    with pytest.raises(ValueError):
+        load_configuration(write(tmp_path, content))

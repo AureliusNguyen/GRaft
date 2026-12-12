@@ -7,6 +7,7 @@ class Member:
     peer: tuple
     client: tuple
     listen: str | None
+    joining: bool = False
 
 
 def parse_address(text):
@@ -25,15 +26,19 @@ def parse_member(node_id, raw):
     if not isinstance(node_id, str) or node_id == "":
         raise ValueError("a node id must be filled text")
 
-    if not isinstance(raw, dict) or not {"peer", "client"} <= set(raw) <= {"peer", "client", "listen"}:
+    if not isinstance(raw, dict) or not {"peer", "client"} <= set(raw) <= {"peer", "client", "listen", "joining"}:
         raise ValueError(f"node {node_id} needs peer and client, and may have listen")
 
     listen = raw.get("listen")
+    joining = raw.get("joining", False)
+
+    if type(joining) is not bool:
+        raise ValueError(f"node {node_id} has a joining mark that is not true or false")
 
     if "listen" in raw and (not isinstance(listen, str) or listen == ""):
         raise ValueError(f"node {node_id} has a listen host that is not filled text")
 
-    return Member(parse_address(raw["peer"]), parse_address(raw["client"]), listen)
+    return Member(parse_address(raw["peer"]), parse_address(raw["client"]), listen, joining)
 
 
 def parse_configuration(raw):
@@ -44,6 +49,10 @@ def parse_configuration(raw):
         raise ValueError("nodes must name at least one node")
 
     configuration = {node_id: parse_member(node_id, node) for node_id, node in raw["nodes"].items()}
+    
+    if all(member.joining for member in configuration.values()):
+        raise ValueError("at least one node must be a member from the start")
+    
     addresses = [address for member in configuration.values() for address in (member.peer, member.client)]
 
     if len(set(addresses)) != len(addresses):

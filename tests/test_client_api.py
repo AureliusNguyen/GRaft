@@ -219,6 +219,7 @@ def test_status_describes_the_node(leader):
         "leader": "a",
         "last_index": 3,
         "commit_index": 3,
+        "members": ["a"],
         "last_applied": 3,
         "health": "ok",
         "failure": None,

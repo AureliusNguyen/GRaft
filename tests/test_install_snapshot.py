@@ -132,7 +132,8 @@ def test_compacting_a_node_cuts_its_log_and_keeps_the_snapshot():
     node.compact(3, snapshot_at(3, x=1))
     assert (node.log.snapshot_index, node.log.snapshot_term) == (3, 2)
     assert node.log.entries_from(4) == list(entries(1, 1, 2, 2)[3:])
-    assert node.snapshot == snapshot_at(3, x=1)
+    assert {**node.snapshot, **snapshot_at(3, x=1)} == node.snapshot
+    assert node.snapshot["data"] == {"x": 1}
 
 
 def test_compacting_past_the_end_of_the_log_is_refused_and_keeps_the_old_snapshot():

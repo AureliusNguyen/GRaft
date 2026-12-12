@@ -63,6 +63,13 @@ class ClientApi:
             return 200, self.server.status, {}
 
         parts = path.split("/")
+        is_member_path = len(parts) == 3 and parts[0] == "" and parts[1] == "members" and parts[2] != ""
+        
+        if is_member_path and method in ("PUT", "DELETE"):
+            node_id = unquote(parts[2])
+            future = self.server.add_member(node_id) if method == "PUT" else self.server.remove_member(node_id)
+            return self.wait(future, path)
+        
         is_key_path = len(parts) == 3 and parts[0] == "" and parts[1] == "kv" and parts[2] != ""
 
         if not is_key_path or method not in OPERATIONS:
@@ -86,7 +93,9 @@ class ClientApi:
 
     def run(self, command, path):
         future = self.server.read(command) if command["op"] == "get" else self.server.submit(command)
-
+        return self.wait(future, path)
+    
+    def wait(self, future, path):
         try:
             result = future.result(timeout=self.timeout_seconds)
         except TimeoutError:
@@ -101,6 +110,9 @@ class ClientApi:
         if result.get("error") == "not_leader" and leader in self.addresses:
             host, port = self.addresses[leader]
             return 307, result, {"Location": f"http://{host}:{port}{path}"}
+        
+        if result.get("error") == "configuration_refused":
+            return 409, result, {}
 
         return 503, result, {}
 

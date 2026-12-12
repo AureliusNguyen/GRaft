@@ -1,6 +1,6 @@
 import queue
 from concurrent.futures import Future
-from graft.node import Role
+from graft.node import Role, is_configuration
 
 MAX_PROPOSALS_PER_STEP = 100
 
@@ -20,6 +20,7 @@ class Server:
         self.status = self.describe()
         self.saved_snapshot_index = saved.snapshot_index
         self.snapshot_threshold = snapshot_threshold
+        self.members_submitted = queue.Queue()
                 
     def send_all(self, messages):
         for message in messages:
@@ -27,6 +28,7 @@ class Server:
         
     def run_step(self):
         self.propose_submitted()
+        self.propose_member_changes()
         self.start_reads()
         messages = self.transport.receive()
         
@@ -74,6 +76,7 @@ class Server:
         self.reading = []
         self.refuse_queue(self.submitted, refusal)
         self.refuse_queue(self.reads_submitted, refusal)
+        self.refuse_queue(self.members_submitted, refusal)
     
     def apply_commit(self):
         if self.store.last_applied < self.node.log.snapshot_index:
@@ -82,7 +85,12 @@ class Server:
         while self.store.last_applied < self.node.commit_index:
             index = self.store.last_applied + 1
             command = self.node.log.entry_at(index).command
-            result = self.store.apply(index, command)
+            
+            if is_configuration(command):
+                self.store.apply(index, None)
+                result = {"ok": True, "members": list(command["members"])}
+            else:
+                result = self.store.apply(index, command)
             
             if index in self.pending:
                 term, future = self.pending.pop(index)
@@ -192,6 +200,7 @@ class Server:
             "last_applied": self.store.last_applied,
             "health": "ok",
             "failure": None,
+            "members": list(node.members),
         }
         
     def save(self):
@@ -226,3 +235,51 @@ class Server:
 
         self.node.compact(index, self.store.take_snapshot())
         self.save()
+        
+    def add_member(self, node_id) -> Future:
+        return self.submit_member("add", node_id)
+
+    def remove_member(self, node_id) -> Future:
+        return self.submit_member("remove", node_id)
+
+    def submit_member(self, change, node_id):
+        future = Future()
+        self.members_submitted.put(((change, node_id), future))
+        return future
+
+    def propose_member_changes(self):
+        for _ in range(MAX_PROPOSALS_PER_STEP):
+            try:
+                (change, node_id), future = self.members_submitted.get_nowait()
+            except queue.Empty:
+                return
+
+            if future.set_running_or_notify_cancel():
+                self.propose_member_change(change, node_id, future)
+
+    def refused(self, reason):
+        return {**self.refusal("configuration_refused"), "reason": reason}
+
+    def propose_member_change(self, change, node_id, future):
+        node = self.node
+
+        if node.role != Role.LEADER:
+            return future.set_result(self.refusal("not_leader"))
+
+        if (node_id in node.members) == (change == "add"):
+            if node.configuration_index > node.commit_index:
+                return future.set_result(self.refused("Another configuration change is not committed yet"))
+
+            return future.set_result({"ok": True, "members": list(node.members)})
+
+        if change == "add":
+            members = [*node.members, node_id]
+        else:
+            members = [member for member in node.members if member != node_id]
+
+        try:
+            index = node.propose_configuration(members)
+        except ValueError as error:
+            return future.set_result(self.refused(str(error)))
+
+        self.pending[index] = (node.current_term, future)

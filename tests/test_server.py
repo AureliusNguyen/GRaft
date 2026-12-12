@@ -33,6 +33,7 @@ class FakeNode:
     def __init__(self, journal, commands=(), commit_index=0, commit_on_handle=None):
         self.journal = journal
         self.node_id = "a"
+        self.members = ["a", "b", "c"]
         self.role = Role.FOLLOWER
         self.current_term = 0
         self.voted_for = None

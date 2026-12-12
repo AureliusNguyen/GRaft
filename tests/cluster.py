@@ -64,7 +64,8 @@ def state_of(node):
 
 
 class Cluster:
-    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None, snapshot_threshold=None, pre_vote=False):
+    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None, snapshot_threshold=None, pre_vote=False, joining=()):
+        self.joining = tuple(joining)
         self.snapshot_threshold = snapshot_threshold
         self.pre_vote = pre_vote
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
@@ -81,7 +82,7 @@ class Cluster:
         self.stores = {node_id: WatchedStore(self.applied) for node_id in node_ids}
         for node_id in node_ids:
             self.build(node_id)
-        self.stopped = set()
+        self.stopped = set(self.joining)
         self.leader_of_term = {}
         self.highest_term_seen = {node_id: 0 for node_id in node_ids}
         self.vote_in_term = {}
@@ -101,11 +102,13 @@ class Cluster:
         rng_name = f"{self.seed}/{node_id}" if restarts == 0 else f"{self.seed}/{node_id}/{restarts}"
         node = RaftNode(
             node_id=node_id,
-            peers=[other for other in self.node_ids if other != node_id],
+            peers=[other for other in self.node_ids if other != node_id and other not in self.joining],
             election_timeout=ELECTION_TIMEOUT,
             heartbeat_interval=HEARTBEAT_INTERVAL,
             rng=random.Random(rng_name),
             **({"pre_vote": True} if self.pre_vote else {}),
+            **({"joining": True} if node_id in self.joining else {}),
+            **({"non_voters": [other for other in self.joining if other != node_id]} if self.joining else {}),
         )
         persistence = SQLitePersistence(self.raft_file(node_id))
         saved = persistence.load()
@@ -286,8 +289,33 @@ class Cluster:
     def data(self):
         return {node.node_id: self.stores[node.node_id].snapshot() for node in self.running_nodes()}
 
+    def members(self):
+        leaders = [node for node in self.running_nodes() if node.role == Role.LEADER]
+        if not leaders:
+            return None
+        return list(max(leaders, key=lambda node: node.current_term).members)
+
+    def member_nodes(self):
+        members = self.members()
+        return [node for node in self.running_nodes() if members is not None and node.node_id in members]
+
+    def members_applied(self, index):
+        nodes = self.member_nodes()
+        return bool(nodes) and all(self.stores[node.node_id].last_applied >= index for node in nodes)
+
+    def propose_configuration(self, members):
+        leaders = [node for node in self.running_nodes() if node.role == Role.LEADER]
+        if not leaders:
+            return None
+        return max(leaders, key=lambda node: node.current_term).propose_configuration(list(members))
+
     def is_stable(self):
         running = self.running_nodes()
+        if self.joining:
+            members = self.members()
+            running = [node for node in running if members is not None and node.node_id in members]
+            if not running:
+                return False
         followers = [node for node in running if node.role == Role.FOLLOWER]
         same_term = len({node.current_term for node in running}) == 1
 
