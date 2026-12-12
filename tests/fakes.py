@@ -21,10 +21,34 @@ class FakePersistence(Persistence):
         if unsaved_from is None and entries:
             raise ValueError("entries without an index")
         if unsaved_from is not None:
-            if not 1 <= unsaved_from <= len(kept) + 1:
+            first = self.state.snapshot_index + 1
+            if not first <= unsaved_from <= first + len(kept):
                 raise ValueError("entries would leave a gap")
-            kept = kept[: unsaved_from - 1] + entries
-        self.state = SavedState(current_term, voted_for, kept)
+            kept = kept[: unsaved_from - first] + entries
+        self.state = SavedState(
+            current_term,
+            voted_for,
+            kept,
+            self.state.snapshot_index,
+            self.state.snapshot_term,
+            self.state.snapshot,
+        )
         self.saves.append((current_term, voted_for, unsaved_from, entries))
         if self.journal is not None:
             self.journal.append(("save", current_term, voted_for))
+
+    def save_snapshot(self, snapshot_index, snapshot_term, snapshot):
+        if self.error is not None:
+            raise self.error
+        if snapshot_index < self.state.snapshot_index:
+            raise ValueError("an older snapshot")
+        covered = snapshot_index - self.state.snapshot_index
+        self.state = SavedState(
+            self.state.current_term,
+            self.state.voted_for,
+            self.state.entries[covered:],
+            snapshot_index,
+            snapshot_term,
+            snapshot,
+        )
+        self.snapshots = getattr(self, "snapshots", []) + [(snapshot_index, snapshot_term, snapshot)]

@@ -92,4 +92,16 @@ class MemoryStore(Store):
                 case _:
                     return {"ok": False, "error": "Invalid operation"}
                     
-    
+    def take_snapshot(self):
+        return copy.deepcopy({
+            "last_applied": self.applied_index,
+            "data": self.data,
+            "requests": {request_id: [applied_at, result] for request_id, (applied_at, result) in self.requests.items()}
+            })
+        
+    def install_snapshot(self, snapshot):
+        snapshot = copy.deepcopy(snapshot)
+        self.applied_index = snapshot["last_applied"]
+        self.data = snapshot["data"]
+        self.requests = {request_id: (applied_at, result) for request_id, (applied_at, result) in snapshot["requests"].items()}
+        

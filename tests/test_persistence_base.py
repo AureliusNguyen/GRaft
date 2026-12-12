@@ -15,6 +15,14 @@ class OnlySaves(Persistence):
         return None
 
 
+class NoSnapshots(Persistence):
+    def load(self):
+        return SavedState(0, None, ())
+
+    def save(self, current_term, voted_for, unsaved_from=None, entries=()):
+        return None
+
+
 class Complete(Persistence):
     def __init__(self):
         self.state = SavedState(0, None, ())
@@ -25,13 +33,16 @@ class Complete(Persistence):
     def save(self, current_term, voted_for, unsaved_from=None, entries=()):
         self.state = SavedState(current_term, voted_for, tuple(entries))
 
+    def save_snapshot(self, snapshot_index, snapshot_term, snapshot):
+        self.state = SavedState(self.state.current_term, self.state.voted_for, (), snapshot_index, snapshot_term, snapshot)
+
 
 def test_the_interface_itself_cannot_be_created():
     with pytest.raises(TypeError):
         Persistence()
 
 
-@pytest.mark.parametrize("incomplete", [OnlyLoads, OnlySaves])
+@pytest.mark.parametrize("incomplete", [OnlyLoads, OnlySaves, NoSnapshots])
 def test_a_persistence_missing_a_required_part_cannot_be_created(incomplete):
     with pytest.raises(TypeError):
         incomplete()

@@ -6,6 +6,9 @@ class SavedState:
     current_term: int
     voted_for: str | None
     entries: tuple
+    snapshot_index: int = 0
+    snapshot_term: int = 0
+    snapshot: dict | None = None
     
 class Persistence(ABC):
     @abstractmethod
@@ -16,4 +19,6 @@ class Persistence(ABC):
     def save(self, current_term, voted_for, unsaved_from=None, entries=()):
         ...
         
-    
+    @abstractmethod
+    def save_snapshot(self, snapshot_index, snapshot_term, snapshot):
+        ...

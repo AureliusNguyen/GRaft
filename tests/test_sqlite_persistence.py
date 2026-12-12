@@ -337,3 +337,57 @@ def test_a_file_can_be_created_once_and_opened_many_times(path):
         opened.close()
     with pytest.raises(FileExistsError):
         SQLitePersistence.create(path)
+
+
+def test_a_snapshot_and_the_entries_after_it_survive_closing_and_reopening(path):
+    persistence = SQLitePersistence(path)
+    persistence.save(2, "b", 1, entries(1, 1, 2, 2, 2))
+    persistence.save_snapshot(3, 2, SNAPSHOT)
+    persistence.save(3, None, 6, entries(3, start=6))
+    persistence.close()
+    assert reopened_state(path) == SavedState(
+        3, None, entries(1, 1, 2, 2, 2)[3:] + entries(3, start=6), 3, 2, SNAPSHOT
+    )
+
+
+def test_the_rules_about_snapshots_still_hold_after_reopening(path):
+    persistence = SQLitePersistence(path)
+    persistence.save(2, None, 1, entries(1, 1, 2, 2))
+    persistence.save_snapshot(3, 2, SNAPSHOT)
+    persistence.close()
+
+    reopened = SQLitePersistence(path)
+    with pytest.raises(ValueError):
+        reopened.save_snapshot(2, 1, {"older": True})
+    with pytest.raises(ValueError):
+        reopened.save(2, None, 3, (LogEntry(2, "x"),))
+    reopened.save(2, None, 5, (LogEntry(2, "next"),))
+    assert reopened.load().entries == entries(1, 1, 2, 2)[3:] + (LogEntry(2, "next"),)
+    reopened.close()
+
+
+def test_a_snapshot_that_cannot_be_stored_changes_nothing(path):
+    persistence = SQLitePersistence(path)
+    persistence.save(2, "a", 1, entries(1, 1, 2))
+    with pytest.raises((TypeError, ValueError)):
+        persistence.save_snapshot(2, 1, {"not json": {1, 2, 3}})
+    assert persistence.load() == SavedState(2, "a", entries(1, 1, 2))
+    persistence.close()
+    assert reopened_state(path) == SavedState(2, "a", entries(1, 1, 2))
+
+
+def test_a_snapshot_saved_by_a_process_that_dies_without_closing_is_there(path):
+    script = """
+import os
+import sys
+from graft.log import LogEntry
+from graft.persistence.sqlite import SQLitePersistence
+
+persistence = SQLitePersistence(sys.argv[1])
+persistence.save(3, "b", 1, tuple(LogEntry(1, number) for number in range(1, 6)))
+persistence.save_snapshot(4, 1, {"upto": 4})
+os._exit(1)
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=REPO, timeout=30)
+    assert result.returncode == 1
+    assert reopened_state(path) == SavedState(3, "b", (LogEntry(1, 5),), 4, 1, {"upto": 4})

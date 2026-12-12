@@ -109,3 +109,23 @@ class SQLiteStore(Store):
         row = self.conn.execute("select value from data where key = ?", (key,)).fetchone()
 
         return None if row is None else json.loads(row[0])
+    
+    def take_snapshot(self):
+        requests = self.conn.execute("select request_id, applied_index, result from requests")
+
+        return {
+            "last_applied": self.last_applied,
+            "data": self.snapshot(),
+            "requests": {request_id: [applied_at, json.loads(result)] for request_id, applied_at, result in requests},
+        }
+        
+    def install_snapshot(self, snapshot):
+        data = [(key, json.dumps(value)) for key, value in snapshot["data"].items()]
+        requests = [(request_id, applied_at, json.dumps(result)) for request_id, (applied_at, result) in snapshot["requests"].items()]
+
+        with self.conn:
+            self.conn.execute("delete from data")
+            self.conn.execute("delete from requests")
+            self.conn.executemany("insert into data values (?, ?)", data)
+            self.conn.executemany("insert into requests values (?, ?, ?)", requests)
+            self.conn.execute("update progress set last_applied = ? where id = 1", (snapshot["last_applied"],))

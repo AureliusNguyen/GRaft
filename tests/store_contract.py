@@ -543,3 +543,159 @@ def test_queries_agree_with_the_snapshot_through_random_commands(new_store, rand
             for asked in ("x", "y", "z"):
                 assert store.query(get_command(asked)) == {"ok": True, "value": store.snapshot().get(asked)}
             assert store.last_applied == index
+
+
+def busy_store(new_store, **options):
+    store = new_store(**options)
+    commands = [
+        with_id(set_command("x", {"nested": [1, 2]}), "r1"),
+        set_command("y", "kept"),
+        with_id(delete_command("y"), "r2"),
+        set_command("z", 5),
+        None,
+        with_id({"op": "explode", "key": "x"}, "r3"),
+    ]
+    for index, command in enumerate(commands, start=1):
+        store.apply(index, command)
+    return store
+
+
+def test_a_snapshot_is_plain_data_that_survives_being_written_as_json(new_store):
+    import json
+
+    snapshot = busy_store(new_store).take_snapshot()
+    assert json.loads(json.dumps(snapshot)) == snapshot
+
+
+def test_a_store_filled_from_a_snapshot_holds_the_same_data_and_applied_index(new_store):
+    original = busy_store(new_store)
+    copy = new_store()
+    assert copy.install_snapshot(original.take_snapshot()) is None
+    assert copy.snapshot() == original.snapshot() == {"x": {"nested": [1, 2]}, "z": 5}
+    assert copy.last_applied == original.last_applied == 6
+
+
+def test_a_snapshot_still_works_after_a_trip_through_json(new_store):
+    import json
+
+    original = busy_store(new_store)
+    copy = new_store()
+    copy.install_snapshot(json.loads(json.dumps(original.take_snapshot())))
+    assert copy.snapshot() == original.snapshot()
+    assert copy.last_applied == 6
+    assert copy.apply(7, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": {"nested": [1, 2]}}
+
+
+def test_a_store_filled_from_a_snapshot_continues_at_the_next_index(new_store):
+    copy = new_store()
+    copy.install_snapshot(busy_store(new_store).take_snapshot())
+    assert copy.apply(6, set_command("x", "replayed")) is None
+    with pytest.raises(ValueError):
+        copy.apply(8, set_command("x", "gap"))
+    assert copy.apply(7, set_command("w", "next")) == {"ok": True, "value": "next"}
+    assert copy.last_applied == 7
+
+
+def test_a_store_filled_from_a_snapshot_still_recognizes_repeated_requests(new_store):
+    copy = new_store()
+    copy.install_snapshot(busy_store(new_store).take_snapshot())
+    assert copy.apply(7, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": {"nested": [1, 2]}}
+    assert copy.apply(8, with_id(set_command("y", "again"), "r2")) == {"ok": True, "value": "kept"}
+    assert copy.apply(9, with_id(set_command("x", "again"), "r3"))["ok"] is False
+    assert copy.snapshot() == {"x": {"nested": [1, 2]}, "z": 5}
+
+
+def test_a_store_filled_from_a_snapshot_forgets_requests_at_the_same_entry_as_the_original(new_store):
+    original = busy_store(new_store, dedup_window=8)
+    copy = new_store(dedup_window=8)
+    copy.install_snapshot(original.take_snapshot())
+    for store in (original, copy):
+        for index in range(7, 9):
+            store.apply(index, None)
+        assert store.apply(9, with_id(set_command("x", "repeat"), "r1")) == {"ok": True, "value": {"nested": [1, 2]}}
+        assert store.apply(10, with_id(set_command("x", "executed"), "r1")) == {"ok": True, "value": "executed"}
+    assert copy.snapshot() == original.snapshot()
+
+
+def test_installing_a_snapshot_replaces_everything_the_store_held(new_store):
+    target = new_store()
+    target.apply(1, with_id(set_command("old", "data"), "old-request"))
+    target.apply(2, set_command("x", "old"))
+    target.install_snapshot(busy_store(new_store).take_snapshot())
+    assert target.snapshot() == {"x": {"nested": [1, 2]}, "z": 5}
+    assert target.last_applied == 6
+    assert target.apply(7, with_id(set_command("old", "new"), "old-request")) == {"ok": True, "value": "new"}
+
+
+def test_a_snapshot_of_an_empty_store_makes_a_store_empty(new_store):
+    target = busy_store(new_store)
+    target.install_snapshot(new_store().take_snapshot())
+    assert target.snapshot() == {}
+    assert target.last_applied == 0
+    assert target.apply(1, with_id(set_command("x", "fresh"), "r1")) == {"ok": True, "value": "fresh"}
+
+
+def test_taking_a_snapshot_changes_nothing(new_store):
+    store = busy_store(new_store)
+    before = (store.snapshot(), store.last_applied)
+    first = store.take_snapshot()
+    second = store.take_snapshot()
+    assert first == second
+    assert (store.snapshot(), store.last_applied) == before
+    assert store.apply(7, set_command("w", 1)) == {"ok": True, "value": 1}
+
+
+def test_a_snapshot_does_not_follow_later_changes_of_the_store(new_store):
+    store = busy_store(new_store)
+    snapshot = store.take_snapshot()
+    store.apply(7, set_command("x", "changed"))
+    store.apply(8, with_id(set_command("new", 1), "r9"))
+    copy = new_store()
+    copy.install_snapshot(snapshot)
+    assert copy.snapshot() == {"x": {"nested": [1, 2]}, "z": 5}
+    assert copy.last_applied == 6
+    assert copy.apply(7, with_id(set_command("new", 2), "r9")) == {"ok": True, "value": 2}
+
+
+def test_changing_a_snapshot_after_installing_it_does_not_change_the_store(new_store):
+    import copy as copying
+
+    snapshot = busy_store(new_store).take_snapshot()
+    pristine = copying.deepcopy(snapshot)
+    target = new_store()
+    target.install_snapshot(snapshot)
+
+    def scramble(value):
+        if isinstance(value, dict):
+            for key in list(value):
+                scramble(value[key])
+            value["tampered"] = True
+        elif isinstance(value, list):
+            for item in value:
+                scramble(item)
+            value.append("tampered")
+
+    scramble(snapshot)
+    check = new_store()
+    check.install_snapshot(pristine)
+    assert target.snapshot() == check.snapshot() == {"x": {"nested": [1, 2]}, "z": 5}
+    assert target.apply(7, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": {"nested": [1, 2]}}
+
+
+def test_two_stores_built_by_the_same_commands_take_equal_snapshots(new_store, random_runs):
+    for seed in range(max(random_runs // 10, 2)):
+        rng = random.Random(seed)
+        first, second = new_store(dedup_window=7), new_store(dedup_window=7)
+        for index in range(1, 40):
+            key = rng.choice(["x", "y", "z"])
+            command = rng.choice([set_command(key, rng.randint(0, 99)), delete_command(key), get_command(key), None])
+            if command is not None and rng.random() < 0.5:
+                command = with_id(command, rng.choice(["r1", "r2", "r3"]))
+            first.apply(index, command)
+            second.apply(index, command)
+            if index % 7 == 0:
+                fresh = new_store(dedup_window=7)
+                fresh.install_snapshot(first.take_snapshot())
+                first = fresh
+        assert first.take_snapshot() == second.take_snapshot(), f"seed {seed}"
+        assert first.snapshot() == second.snapshot()

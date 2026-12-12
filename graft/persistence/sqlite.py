@@ -12,8 +12,10 @@ class SQLitePersistence(Persistence):
 
         with self.conn:
             self.conn.execute("create table if not exists state (id integer primary key check (id = 1), current_term integer not null, voted_for text)")
-            self.conn.execute("create table if not exists entries (idx integer primary key, term integer not null, command text not null)")
             self.conn.execute("insert or ignore into state values (1, 0, null)")
+            self.conn.execute("create table if not exists entries (idx integer primary key, term integer not null, command text not null)")
+            self.conn.execute("create table if not exists snapshot (id integer primary key check (id = 1), snapshot_index integer not null, snapshot_term integer not null, state text)")
+            self.conn.execute("insert or ignore into snapshot values (1, 0, 0, null)")
 
     def close(self):
         self.conn.close()
@@ -28,8 +30,11 @@ class SQLitePersistence(Persistence):
         current_term, voted_for = self.saved_term_and_vote()
         rows = self.conn.execute("select term, command from entries order by idx")
         entries = tuple(LogEntry(term, json.loads(command)) for term, command in rows)
-        return SavedState(current_term, voted_for, entries)
-    
+        snapshot_index, snapshot_term, state = self.conn.execute("select snapshot_index, snapshot_term, state from snapshot where id = 1").fetchone()
+        snapshot = None if state is None else json.loads(state)
+
+        return SavedState(current_term, voted_for, entries, snapshot_index, snapshot_term, snapshot)
+            
     def save(self, current_term, voted_for, unsaved_from=None, entries=()):
         saved_term, saved_vote = self.saved_term_and_vote()
 
@@ -42,7 +47,9 @@ class SQLitePersistence(Persistence):
         if unsaved_from is None and entries:
             raise ValueError("Entries need an index")
 
-        if unsaved_from is not None and not 1 <= unsaved_from <= self.saved_length() + 1:
+        first = self.saved_snapshot_index() + 1
+        
+        if unsaved_from is not None and not first <= unsaved_from <= first + self.saved_length():
             raise ValueError("Entries would leave a gap")
         
         with self.conn:
@@ -67,3 +74,16 @@ class SQLitePersistence(Persistence):
             raise FileNotFoundError(f"{path} does not exist")
         
         return cls(path)
+        
+    def saved_snapshot_index(self):
+        return self.conn.execute("select snapshot_index from snapshot where id = 1").fetchone()[0]
+
+    def save_snapshot(self, snapshot_index, snapshot_term, snapshot):
+        if snapshot_index < self.saved_snapshot_index():
+            raise ValueError("The snapshot is older than the saved one")
+
+        text = json.dumps(snapshot)
+
+        with self.conn:
+            self.conn.execute("update snapshot set snapshot_index = ?, snapshot_term = ?, state = ? where id = 1", (snapshot_index, snapshot_term, text))
+            self.conn.execute("delete from entries where idx <= ?", (snapshot_index,))

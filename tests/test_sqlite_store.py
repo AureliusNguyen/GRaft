@@ -259,3 +259,36 @@ while True:
         assert store.apply(applied + 1, repeat) == {"ok": True, "value": applied}
         assert store.snapshot() == {"counter": applied}
         store.close()
+
+
+def test_an_installed_snapshot_survives_closing_and_reopening(tmp_path, path):
+    source = SQLiteStore(tmp_path / "source.db")
+    source.apply(1, with_id(set_command("x", [1, 2]), "r1"))
+    source.apply(2, set_command("y", "kept"))
+    snapshot = source.take_snapshot()
+    source.close()
+
+    target = SQLiteStore(path)
+    target.apply(1, set_command("old", "gone"))
+    target.install_snapshot(snapshot)
+    target.close()
+
+    reopened = SQLiteStore(path)
+    assert reopened.snapshot() == {"x": [1, 2], "y": "kept"}
+    assert reopened.last_applied == 2
+    assert reopened.apply(3, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": [1, 2]}
+    reopened.close()
+
+
+def test_a_snapshot_that_cannot_be_installed_leaves_the_store_as_it_was(path):
+    store = SQLiteStore(path)
+    store.apply(1, with_id(set_command("x", "kept"), "r1"))
+    good = store.take_snapshot()
+    for broken in ({}, {"nonsense": True}, None, "text", []):
+        with pytest.raises(Exception):
+            store.install_snapshot(broken)
+        assert store.snapshot() == {"x": "kept"}
+        assert store.last_applied == 1
+    store.install_snapshot(good)
+    assert store.apply(2, with_id(set_command("x", "again"), "r1")) == {"ok": True, "value": "kept"}
+    store.close()

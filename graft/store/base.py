@@ -15,7 +15,15 @@ class Store(ABC):
     @abstractmethod
     def snapshot(self) -> dict:
         ...
+        
+    @abstractmethod
+    def take_snapshot(self) -> dict:
+        ...
     
+    @abstractmethod
+    def install_snapshot(self, snapshot):
+        ...
+        
     @abstractmethod
     def query(self, command):
         ...
