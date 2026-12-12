@@ -271,7 +271,33 @@ class RaftNode:
         self.log.compact(index)
         self.snapshot = snapshot
         
+    def is_believable(self, message):
+        snapshot = message.snapshot
+        
+        if message.snapshot_index < 1 or not 1 <= message.snapshot_term <= message.term:
+            return False
+        
+        if not isinstance(snapshot, dict) or type(snapshot.get("last_applied")) is not int:
+            return False
+        
+        data, requests = snapshot.get("data"), snapshot.get("requests")
+        
+        if snapshot["last_applied"] != message.snapshot_index or not isinstance(data, dict) or not isinstance(requests, dict):
+            return False
+        
+        for remembered in requests.values():
+            if not isinstance(remembered, list) or len(remembered) != 2:
+                return False
+            
+            if type(remembered[0]) is not int or remembered[0] > message.snapshot_index:
+                return False
+            
+        return True
+        
     def handle_install_snapshot(self, message):
+        if not self.is_believable(message):
+            return []
+        
         self.catch_up(message.term)
 
         if message.term != self.current_term:

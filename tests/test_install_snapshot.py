@@ -345,7 +345,7 @@ def test_a_candidate_that_gets_a_snapshot_in_its_own_term_becomes_a_follower():
     candidate = make_node()
     while candidate.role != Role.CANDIDATE:
         candidate.tick()
-    candidate.handle(install(term=candidate.current_term))
+    candidate.handle(install(term=candidate.current_term, snapshot_term=1))
     assert (candidate.role, candidate.leader_id) == (Role.FOLLOWER, "b")
     assert candidate.log.snapshot_index == 5
 
@@ -427,3 +427,52 @@ def test_a_node_that_installed_a_snapshot_can_lead_and_send_it_on():
         snapshot=snapshot_at(5, x=1),
         heartbeat_round=0,
     )
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        {},
+        [],
+        "text",
+        0,
+        {"last_applied": 4, "data": {}, "requests": {}},
+        {"last_applied": "5", "data": {}, "requests": {}},
+        {"last_applied": 5.0, "data": {}, "requests": {}},
+        {"last_applied": True, "data": {}, "requests": {}},
+        {"last_applied": 5, "requests": {}},
+        {"last_applied": 5, "data": {}},
+        {"last_applied": 5, "data": [], "requests": {}},
+        {"last_applied": 5, "data": {}, "requests": []},
+        {"last_applied": 5, "data": {}, "requests": {"r1": "done"}},
+        {"last_applied": 5, "data": {}, "requests": {"r1": [1]}},
+        {"last_applied": 5, "data": {}, "requests": {"r1": [1, {}, 3]}},
+        {"last_applied": 5, "data": {}, "requests": {"r1": ["1", {}]}},
+        {"last_applied": 5, "data": {}, "requests": {"r1": [6, {}]}},
+    ],
+)
+def test_a_snapshot_that_no_store_could_have_produced_is_ignored(snapshot):
+    follower = restored(term=3, terms=(1, 1))
+    assert follower.handle(install(snapshot=snapshot)) == []
+    assert follower.log.snapshot_index == 0
+    assert follower.log.last_index == 2
+    assert follower.snapshot is None
+    assert follower.commit_index == 0
+
+
+@pytest.mark.parametrize("snapshot_index, snapshot_term", [(0, 0), (-1, 1), (5, 0), (5, -2), (5, 4)])
+def test_a_snapshot_with_an_impossible_index_or_term_is_ignored(snapshot_index, snapshot_term):
+    follower = restored(term=3, terms=(1, 1))
+    message = install(snapshot_index=snapshot_index, snapshot_term=snapshot_term, snapshot=snapshot_at(snapshot_index))
+    assert follower.handle(message) == []
+    assert follower.log.snapshot_index == 0
+    assert follower.snapshot is None
+    assert follower.commit_index == 0
+
+
+def test_a_snapshot_that_remembers_requests_is_installed():
+    follower = make_node()
+    snapshot = {"last_applied": 5, "data": {"x": 1}, "requests": {"r1": [2, {"ok": True}], "r2": [5, None]}}
+    [reply] = follower.handle(install(snapshot=snapshot))
+    assert reply.success is True
+    assert follower.snapshot == snapshot

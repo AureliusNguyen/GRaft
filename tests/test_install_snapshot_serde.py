@@ -146,3 +146,11 @@ def test_a_real_transport_delivers_the_message_unchanged(transport_class, messag
     finally:
         sender.stop()
         receiver.stop()
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[1, 2]", '"text"', "5", "null", "true"])
+def test_protobuf_refuses_a_snapshot_that_is_not_a_json_object(text):
+    envelope = to_envelope(MESSAGES[0])
+    envelope.install_snapshot.snapshot = text
+    with pytest.raises(ValueError):
+        from_envelope(envelope)

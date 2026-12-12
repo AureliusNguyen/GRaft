@@ -45,8 +45,11 @@ def from_envelope(envelope):
 
     if "entries" in values:
         values["entries"] = tuple(LogEntry(entry.term, json.loads(entry.command)) for entry in inner.entries)
-
+        
     if "snapshot" in values:
         values["snapshot"] = json.loads(inner.snapshot)
+
+        if not isinstance(values["snapshot"], dict):
+            raise ValueError("a snapshot must be a JSON object")
 
     return CLASS_OF[field](**values)
