@@ -64,8 +64,9 @@ def state_of(node):
 
 
 class Cluster:
-    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None, snapshot_threshold=None):
+    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None, snapshot_threshold=None, pre_vote=False):
         self.snapshot_threshold = snapshot_threshold
+        self.pre_vote = pre_vote
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
         self.node_ids = tuple(node_ids)
         self.seed = seed
@@ -104,6 +105,7 @@ class Cluster:
             election_timeout=ELECTION_TIMEOUT,
             heartbeat_interval=HEARTBEAT_INTERVAL,
             rng=random.Random(rng_name),
+            **({"pre_vote": True} if self.pre_vote else {}),
         )
         persistence = SQLitePersistence(self.raft_file(node_id))
         saved = persistence.load()

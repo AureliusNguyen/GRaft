@@ -77,8 +77,8 @@ def test_new_node_remembers_its_id_and_peers():
     assert sorted(node.peers) == ["n2", "n3", "n4", "n5"]
 
 
-def test_there_are_exactly_three_roles():
-    assert {role.name for role in Role} == {"FOLLOWER", "CANDIDATE", "LEADER"}
+def test_there_are_exactly_four_roles():
+    assert {role.name for role in Role} == {"FOLLOWER", "PRE_CANDIDATE", "CANDIDATE", "LEADER"}
 
 
 def test_nothing_happens_before_the_minimum_timeout():

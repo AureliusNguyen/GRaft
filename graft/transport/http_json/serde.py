@@ -2,7 +2,7 @@ import json
 from dataclasses import asdict, fields
 
 from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot
+from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
 
 MESSAGE_TYPES = {
     "RequestVote": RequestVote,
@@ -10,6 +10,8 @@ MESSAGE_TYPES = {
     "AppendEntries": AppendEntries,
     "AppendEntriesResponse": AppendEntriesResponse,
     "InstallSnapshot": InstallSnapshot,
+    "PreVote": PreVote,
+    "PreVoteResponse": PreVoteResponse,
 }
 
 def serialize(message) -> str:

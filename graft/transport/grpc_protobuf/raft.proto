@@ -49,6 +49,8 @@ message Envelope {
         AppendEntries append_entries = 3;
         AppendEntriesResponse append_entries_response = 4;
         InstallSnapshot install_snapshot = 5;
+        PreVote pre_vote = 6;
+        PreVoteResponse pre_vote_response = 7;
     }
 }
 
@@ -60,6 +62,21 @@ message InstallSnapshot {
     int64 snapshot_term = 5;
     string snapshot = 6;
     int64 heartbeat_round = 7;
+}
+
+message PreVote {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    int64 last_log_index = 4;
+    int64 last_log_term = 5;
+}
+
+message PreVoteResponse {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    bool vote_granted = 4;
 }
 
 message Delivered {

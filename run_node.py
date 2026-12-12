@@ -22,6 +22,7 @@ CLUSTER_FILE = Path("cluster.json")
 TRANSPORTS = {"http": HttpJsonTransport, "grpc": GrpcTransport}
 TRANSPORT = "http"
 SNAPSHOT_THRESHOLD = 1000
+PRE_VOTE = True
 
 def describe(node):
     return f"node_id: {node.node_id}, role: {node.role.value}, term: {node.current_term}"
@@ -49,7 +50,7 @@ def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
     listen_host = configuration[node_id].listen
     peers = [peer for peer in configuration if peer != node_id]
 
-    raft_node = RaftNode(node_id=node_id, peers=peers, election_timeout=ELECTION_TIMEOUT, heartbeat_interval=HEARTBEAT_INTERVAL, rng=random.Random())
+    raft_node = RaftNode(node_id=node_id, peers=peers, election_timeout=ELECTION_TIMEOUT, heartbeat_interval=HEARTBEAT_INTERVAL, rng=random.Random(), pre_vote=PRE_VOTE)
     transport = TRANSPORTS[transport_name](node_id=node_id, addresses=peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())
     server = Server(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)

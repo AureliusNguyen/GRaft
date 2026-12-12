@@ -47,3 +47,17 @@ class InstallSnapshot:
     snapshot: dict
     heartbeat_round: int = 0
 
+@dataclass(frozen=True)
+class PreVote:
+    sender: str
+    receiver: str
+    term: int
+    last_log_index: int
+    last_log_term: int
+
+@dataclass(frozen=True)
+class PreVoteResponse:
+    sender: str
+    receiver: str
+    term: int
+    vote_granted: bool

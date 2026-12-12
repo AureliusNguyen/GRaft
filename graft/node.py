@@ -1,15 +1,16 @@
 from enum import Enum
 from graft.log import Log, LogEntry
-from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot
+from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse
 import random
 
 class Role(Enum):
     FOLLOWER = "follower"
     CANDIDATE = "candidate"
     LEADER = "leader"
+    PRE_CANDIDATE = "pre_candidate"
 
 class RaftNode:
-    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random):
+    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random, pre_vote: bool = False):
         self.node_id = node_id
         self.peers = peers
         self.election_timeout = election_timeout
@@ -28,7 +29,8 @@ class RaftNode:
         self.heartbeat_round = 0
         self.acked_round = {peer: 0 for peer in self.peers}
         self.snapshot = None
-        
+        self.pre_vote = pre_vote
+        self.pre_votes_received = set()
         self.reset_election_timer()
 
     def reset_election_timer(self):
@@ -48,9 +50,50 @@ class RaftNode:
         if self.ticks_remaining > 0:
             return []
 
-        else:
+        if self.pre_vote:
+            return self.start_pre_vote()
+        
+        return self.start_election()
+    
+    def has_majority(self, voters):
+        return len(voters) * 2 > len(self.peers) + 1
+    
+    def start_pre_vote(self):
+        self.role = Role.PRE_CANDIDATE
+        self.pre_votes_received = {self.node_id}
+        self.leader_id = None
+        self.reset_election_timer()
+        
+        votes = []
+        
+        if self.has_majority(self.pre_votes_received):
             return self.start_election()
         
+        return [PreVote(self.node_id, peer, self.current_term + 1, self.log.last_index, self.log.last_term) for peer in self.peers]
+    
+    def handle_pre_vote(self, message):
+        log_is_ok = message.last_log_term > self.log.last_term or (message.last_log_term == self.log.last_term and message.last_log_index >= self.log.last_index)
+        granted = message.term > self.current_term and self.leader_id is None and log_is_ok
+        term = message.term if granted else self.current_term 
+        
+        return [PreVoteResponse(self.node_id, message.sender, term, granted)]
+    
+    def handle_pre_vote_response(self, message):
+        if not message.vote_granted:
+            self.catch_up(message.term)
+            return []
+        
+        if self.role != Role.PRE_CANDIDATE or message.term != self.current_term + 1:
+            return []
+        
+        self.pre_votes_received.add(message.sender)
+        
+        if self.has_majority(self.pre_votes_received):
+            return self.start_election()
+        
+        return []
+    
+            
     def start_election(self) -> list:
         self.role = Role.CANDIDATE
         self.current_term += 1
@@ -220,28 +263,6 @@ class RaftNode:
         self.next_index[peer] = max(self.next_index[peer] - 1, self.match_index[peer] + 1)
         return [self.append_entries_for(peer)]
     
-    def handle(self, message) -> list:
-        if not isinstance(message, (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot)):
-            raise TypeError(f"Not a Raft message: {message!r}")
-        
-        if message.receiver != self.node_id or message.sender not in self.peers:
-            return []
-        
-        if isinstance(message, RequestVote):
-            return self.handle_request_vote(message)
-        
-        if isinstance(message, RequestVoteResponse):
-            return self.handle_request_vote_response(message)
-        
-        if isinstance(message, AppendEntries):
-            return self.handle_append_entries(message)
-        
-        if isinstance(message, AppendEntriesResponse):
-            return self.handle_append_entries_response(message)
-
-        if isinstance(message, InstallSnapshot):
-            return self.handle_install_snapshot(message)
-                
     def store_entries(self, prev_log_index, entries):
         for offset, entry in enumerate(entries, start=1):
             index = prev_log_index + offset
@@ -330,4 +351,24 @@ class RaftNode:
         rounds = sorted([self.heartbeat_round] + [self.acked_round[peer] for peer in self.peers], reverse=True)
 
         return rounds[(len(self.peers) + 1) // 2]
-        
+
+    HANDLERS = {
+        RequestVote: handle_request_vote,
+        RequestVoteResponse: handle_request_vote_response,
+        AppendEntries: handle_append_entries,
+        AppendEntriesResponse: handle_append_entries_response,
+        InstallSnapshot: handle_install_snapshot,
+        PreVote: handle_pre_vote,
+        PreVoteResponse: handle_pre_vote_response,
+    }
+
+    def handle(self, message) -> list:
+        handler = self.HANDLERS.get(type(message))
+
+        if handler is None:
+            raise TypeError(f"Not a Raft message: {message!r}")
+
+        if message.receiver != self.node_id or message.sender not in self.peers:
+            return []
+
+        return handler(self, message)

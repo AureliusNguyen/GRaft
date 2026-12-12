@@ -1,7 +1,7 @@
 import json
 
 from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot
+from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
 from graft.transport.grpc_protobuf import raft_pb2
 
 FIELD_OF = {
@@ -10,6 +10,8 @@ FIELD_OF = {
     AppendEntries: "append_entries",
     AppendEntriesResponse: "append_entries_response",
     InstallSnapshot: "install_snapshot",
+    PreVote: "pre_vote",
+    PreVoteResponse: "pre_vote_response",
 }
 CLASS_OF = {field: cls for cls, field in FIELD_OF.items()}
 
