@@ -3,7 +3,7 @@ import sys
 import time
 from pathlib import Path
 
-from graft.node import RaftNode
+from graft.node import RaftNode, Settings
 from graft.server import Server
 from graft.transport.http_json.transport import HttpJsonTransport
 from graft.transport.grpc_protobuf.transport import GrpcTransport
@@ -52,14 +52,16 @@ def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
     non_voters = [peer for peer, member in configuration.items() if peer != node_id and member.joining]
 
     raft_node = RaftNode(
-        node_id=node_id,
-        peers=peers,
-        election_timeout=ELECTION_TIMEOUT,
-        heartbeat_interval=HEARTBEAT_INTERVAL,
+        Settings(
+            node_id=node_id,
+            peers=peers,
+            election_timeout=ELECTION_TIMEOUT,
+            heartbeat_interval=HEARTBEAT_INTERVAL,
+            pre_vote=PRE_VOTE,
+            joining=configuration[node_id].joining,
+            non_voters=non_voters,
+        ),
         rng=random.Random(),
-        pre_vote=PRE_VOTE,
-        joining=configuration[node_id].joining,
-        non_voters=non_voters,
     )
     transport = TRANSPORTS[transport_name](node_id=node_id, addresses=peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())

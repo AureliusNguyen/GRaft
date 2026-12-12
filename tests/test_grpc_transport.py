@@ -9,7 +9,7 @@ import pytest
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.grpc_protobuf import raft_pb2, raft_pb2_grpc
@@ -324,10 +324,12 @@ def make_real_cluster(addresses, seed):
     servers = {}
     for node_id in addresses:
         node = RaftNode(
-            node_id=node_id,
-            peers=[other for other in addresses if other != node_id],
-            election_timeout=10,
-            heartbeat_interval=3,
+            Settings(
+                node_id=node_id,
+                peers=[other for other in addresses if other != node_id],
+                election_timeout=10,
+                heartbeat_interval=3,
+            ),
             rng=random.Random(f"{seed}/{node_id}"),
         )
         servers[node_id] = Server(node, GrpcTransport(node_id, addresses), MemoryStore(), FakePersistence())

@@ -6,7 +6,7 @@ import pytest
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.persistence.base import SavedState
 
 TIMEOUT = 10
@@ -16,7 +16,13 @@ FIVE = ("b", "c", "d", "e")
 
 def make_node(peers=("b", "c"), log_terms=(), current_term=0):
     node = RaftNode(
-        node_id="a", peers=list(peers), election_timeout=TIMEOUT, heartbeat_interval=HEARTBEAT, rng=random.Random(0)
+        Settings(
+            node_id="a",
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
+        rng=random.Random(0),
     )
     old = tuple(LogEntry(term, f"old{position}") for position, term in enumerate(log_terms, start=1))
     node.restore(SavedState(max(current_term, *log_terms, 0), None, old))

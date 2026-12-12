@@ -14,7 +14,7 @@ from graft.messages import (
     RequestVote,
     RequestVoteResponse,
 )
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.persistence.base import SavedState
 
 TIMEOUT = 10
@@ -27,13 +27,15 @@ def configuration(*members):
 
 def make_node(node_id="a", peers=("b", "c"), non_voters=("d", "e"), **options):
     return RaftNode(
-        node_id=node_id,
-        peers=list(peers),
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id=node_id,
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+            non_voters=[other for other in non_voters if other != node_id and other not in peers],
+            **options,
+        ),
         rng=random.Random(0),
-        non_voters=[other for other in non_voters if other != node_id and other not in peers],
-        **options,
     )
 
 
@@ -122,7 +124,15 @@ def test_a_joining_node_is_not_a_member_until_the_log_says_so():
 
 
 def test_a_node_works_as_before_when_it_is_told_of_no_other_nodes():
-    node = RaftNode(node_id="a", peers=["b", "c"], election_timeout=TIMEOUT, heartbeat_interval=HEARTBEAT, rng=random.Random(0))
+    node = RaftNode(
+        Settings(
+            node_id="a",
+            peers=["b", "c"],
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
+        rng=random.Random(0),
+    )
     assert sorted(node.members) == ["a", "b", "c"]
     assert node.handle(RequestVote(sender="d", receiver="a", term=5, last_log_index=0, last_log_term=0)) == []
     assert node.current_term == 0

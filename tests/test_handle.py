@@ -11,7 +11,7 @@ from graft.messages import (
     RequestVote,
     RequestVoteResponse,
 )
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -19,10 +19,12 @@ HEARTBEAT = 3
 
 def make_node(peers=("b", "c")):
     return RaftNode(
-        node_id="a",
-        peers=list(peers),
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id="a",
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
         rng=random.Random(0),
     )
 

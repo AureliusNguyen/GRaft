@@ -13,7 +13,7 @@ from graft.messages import (
     RequestVote,
     RequestVoteResponse,
 )
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.persistence.base import SavedState
 
 TIMEOUT = 10
@@ -30,7 +30,13 @@ def entries(*terms, start=1):
 
 def make_node(node_id="a", peers=("b", "c")):
     return RaftNode(
-        node_id=node_id, peers=list(peers), election_timeout=TIMEOUT, heartbeat_interval=HEARTBEAT, rng=random.Random(0)
+        Settings(
+            node_id=node_id,
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
+        rng=random.Random(0),
     )
 
 

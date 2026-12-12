@@ -3,7 +3,7 @@
 import random
 from pathlib import Path
 
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.persistence.base import SavedState
 from graft.persistence.sqlite import SQLitePersistence
 from graft.server import Server
@@ -101,14 +101,16 @@ class Cluster:
         restarts = self.restarts[node_id]
         rng_name = f"{self.seed}/{node_id}" if restarts == 0 else f"{self.seed}/{node_id}/{restarts}"
         node = RaftNode(
-            node_id=node_id,
-            peers=[other for other in self.node_ids if other != node_id and other not in self.joining],
-            election_timeout=ELECTION_TIMEOUT,
-            heartbeat_interval=HEARTBEAT_INTERVAL,
+            Settings(
+                node_id=node_id,
+                peers=[other for other in self.node_ids if other != node_id and other not in self.joining],
+                election_timeout=ELECTION_TIMEOUT,
+                heartbeat_interval=HEARTBEAT_INTERVAL,
+                pre_vote=self.pre_vote,
+                joining=node_id in self.joining,
+                non_voters=[other for other in self.joining if other != node_id],
+            ),
             rng=random.Random(rng_name),
-            **({"pre_vote": True} if self.pre_vote else {}),
-            **({"joining": True} if node_id in self.joining else {}),
-            **({"non_voters": [other for other in self.joining if other != node_id]} if self.joining else {}),
         )
         persistence = SQLitePersistence(self.raft_file(node_id))
         saved = persistence.load()

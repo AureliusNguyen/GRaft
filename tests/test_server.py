@@ -4,7 +4,7 @@ import random
 
 from graft.log import Log, LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.server import Server
 from graft.store.base import Store
 from graft.transport.base import Transport
@@ -224,7 +224,13 @@ def test_applying_happens_after_handling_and_ticking_in_the_same_step():
 def make_real_server(journal, arriving=()):
     transport = FakeTransport(journal, arriving)
     node = RaftNode(
-        node_id="a", peers=["b", "c"], election_timeout=10, heartbeat_interval=3, rng=random.Random(0)
+        Settings(
+            node_id="a",
+            peers=["b", "c"],
+            election_timeout=10,
+            heartbeat_interval=3,
+        ),
+        rng=random.Random(0),
     )
     return Server(node, transport, FakeStore(journal), FakePersistence()), transport
 

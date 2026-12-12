@@ -12,7 +12,7 @@ import pytest
 from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, MAX_REQUEST_ID_LENGTH, ClientApi
 from graft.log import LogEntry
 from graft.messages import AppendEntries, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
@@ -43,10 +43,12 @@ def free_addresses():
 
 def make_node(peers):
     return RaftNode(
-        node_id="a",
-        peers=list(peers),
-        election_timeout=NEVER,
-        heartbeat_interval=3,
+        Settings(
+            node_id="a",
+            peers=list(peers),
+            election_timeout=NEVER,
+            heartbeat_interval=3,
+        ),
         rng=random.Random(0),
     )
 

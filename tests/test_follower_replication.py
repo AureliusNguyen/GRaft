@@ -6,7 +6,7 @@ import pytest
 
 from graft.log import Log, LogEntry
 from graft.messages import AppendEntries
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -20,10 +20,12 @@ def entry(term, command):
 
 def make_node(seed=0, log=()):
     node = RaftNode(
-        node_id="a",
-        peers=["b", "c"],
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id="a",
+            peers=["b", "c"],
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
         rng=random.Random(seed),
     )
     for log_entry in log:

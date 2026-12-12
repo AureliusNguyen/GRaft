@@ -3,7 +3,7 @@
 import random
 
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from tests.cluster import ELECTION_TIMEOUT, Cluster
 
 TIMEOUT = 10
@@ -12,10 +12,12 @@ HEARTBEAT = 3
 
 def make_node(node_id="a", peers=("b", "c")):
     return RaftNode(
-        node_id=node_id,
-        peers=list(peers),
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id=node_id,
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
         rng=random.Random(0),
     )
 

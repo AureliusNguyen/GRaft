@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from enum import Enum
 from graft.log import Log, LogEntry
 from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse
@@ -20,21 +21,32 @@ def is_configuration(command):
     
     return all(isinstance(member, str) and member != "" for member in members)
 
+@dataclass(frozen=True)
+class Settings:
+    node_id: str
+    peers: list
+    election_timeout: int
+    heartbeat_interval: int
+    pre_vote: bool = False
+    joining: bool = False
+    non_voters: tuple = ()
+
+
 class RaftNode:
-    def __init__(self, node_id: str, peers: list[str], election_timeout: int, heartbeat_interval: int, rng: random.Random, pre_vote: bool = False, joining: bool = False, non_voters=(), ):
-        self.node_id = node_id
-        self.initial_members = list(peers) if joining else [node_id, *peers]
+    def __init__(self, settings: Settings, rng: random.Random):
+        self.node_id = settings.node_id
+        self.initial_members = list(settings.peers) if settings.joining else [settings.node_id, *settings.peers]
         self.members = list(self.initial_members)
-        self.peers = peers
-        self.known_nodes = (set(peers) | set(non_voters)) - {node_id}
+        self.peers = settings.peers
+        self.known_nodes = (set(settings.peers) | set(settings.non_voters)) - {settings.node_id}
         self.configuration_index = 0
-        self.election_timeout = election_timeout
+        self.election_timeout = settings.election_timeout
         self.rng = rng
         self.role = Role.FOLLOWER
         self.current_term = 0
         self.voted_for = None
-        self.heartbeat_interval = heartbeat_interval
-        self.heartbeat_ticks_remaining = heartbeat_interval
+        self.heartbeat_interval = settings.heartbeat_interval
+        self.heartbeat_ticks_remaining = settings.heartbeat_interval
         self.log = Log()
         self.votes_received = set()
         self.next_index = {}
@@ -44,7 +56,7 @@ class RaftNode:
         self.heartbeat_round = 0
         self.acked_round = {peer: 0 for peer in self.peers}
         self.snapshot = None
-        self.pre_vote = pre_vote
+        self.pre_vote = settings.pre_vote
         self.pre_votes_received = set()
         self.reset_election_timer()
 

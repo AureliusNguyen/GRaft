@@ -6,7 +6,7 @@ import pytest
 
 from graft.log import LogEntry
 from graft.messages import RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -16,10 +16,12 @@ FIVE = ("b", "c", "d", "e")
 
 def make_node(seed=0, node_id="a", peers=("b", "c"), log_terms=()):
     node = RaftNode(
-        node_id=node_id,
-        peers=list(peers),
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id=node_id,
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
         rng=random.Random(seed),
     )
     for term in log_terms:

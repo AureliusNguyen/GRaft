@@ -7,7 +7,7 @@ from concurrent.futures import Future
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.server import MAX_PROPOSALS_PER_STEP, Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
@@ -40,10 +40,12 @@ def get_command(key):
 
 def make_server(peers=("b", "c")):
     node = RaftNode(
-        node_id="a",
-        peers=list(peers),
-        election_timeout=TIMEOUT,
-        heartbeat_interval=HEARTBEAT,
+        Settings(
+            node_id="a",
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
         rng=random.Random(0),
     )
     return Server(node, FakeTransport(), MemoryStore(), FakePersistence())

@@ -6,7 +6,7 @@ import pytest
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role
+from graft.node import RaftNode, Role, Settings
 from graft.server import Server
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
@@ -39,7 +39,13 @@ def set_command(key, value):
 
 def make_server(peers=("b", "c")):
     node = RaftNode(
-        node_id="a", peers=list(peers), election_timeout=TIMEOUT, heartbeat_interval=HEARTBEAT, rng=random.Random(0)
+        Settings(
+            node_id="a",
+            peers=list(peers),
+            election_timeout=TIMEOUT,
+            heartbeat_interval=HEARTBEAT,
+        ),
+        rng=random.Random(0),
     )
     return Server(node, ScriptedTransport(), MemoryStore(), FakePersistence())
 
