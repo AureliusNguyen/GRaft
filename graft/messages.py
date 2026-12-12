@@ -36,4 +36,14 @@ class AppendEntriesResponse:
     success: bool
     match_index: int
     heartbeat_round: int = 0
+    
+@dataclass(frozen=True)
+class InstallSnapshot:
+    sender: str
+    receiver: str
+    term: int
+    snapshot_index: int
+    snapshot_term: int
+    snapshot: dict
+    heartbeat_round: int = 0
 

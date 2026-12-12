@@ -2,13 +2,14 @@ import json
 from dataclasses import asdict, fields
 
 from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot
 
 MESSAGE_TYPES = {
     "RequestVote": RequestVote,
     "RequestVoteResponse": RequestVoteResponse,
     "AppendEntries": AppendEntries,
     "AppendEntriesResponse": AppendEntriesResponse,
+    "InstallSnapshot": InstallSnapshot,
 }
 
 def serialize(message) -> str:

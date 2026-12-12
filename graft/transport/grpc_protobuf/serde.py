@@ -1,7 +1,7 @@
 import json
 
 from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot
 from graft.transport.grpc_protobuf import raft_pb2
 
 FIELD_OF = {
@@ -9,6 +9,7 @@ FIELD_OF = {
     RequestVoteResponse: "request_vote_response",
     AppendEntries: "append_entries",
     AppendEntriesResponse: "append_entries_response",
+    InstallSnapshot: "install_snapshot",
 }
 CLASS_OF = {field: cls for cls, field in FIELD_OF.items()}
 
@@ -23,6 +24,9 @@ def to_envelope(message):
         values["entries"] = [
             raft_pb2.LogEntry(term=entry.term, command=json.dumps(entry.command)) for entry in message.entries
         ]
+
+    if "snapshot" in values:
+        values["snapshot"] = json.dumps(message.snapshot)
 
     envelope = raft_pb2.Envelope()
     getattr(envelope, FIELD_OF[type(message)]).CopyFrom(getattr(raft_pb2, type(message).__name__)(**values))
@@ -41,5 +45,8 @@ def from_envelope(envelope):
 
     if "entries" in values:
         values["entries"] = tuple(LogEntry(entry.term, json.loads(entry.command)) for entry in inner.entries)
+
+    if "snapshot" in values:
+        values["snapshot"] = json.loads(inner.snapshot)
 
     return CLASS_OF[field](**values)

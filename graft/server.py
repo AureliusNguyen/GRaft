@@ -5,7 +5,7 @@ from graft.node import Role
 MAX_PROPOSALS_PER_STEP = 100
 
 class Server:
-    def __init__(self, node, transport, store, persistence):
+    def __init__(self, node, transport, store, persistence, snapshot_threshold=None):
         self.node = node
         self.transport = transport
         self.store = store
@@ -18,6 +18,8 @@ class Server:
         self.reads_submitted = queue.Queue()
         self.reading = []
         self.status = self.describe()
+        self.saved_snapshot_index = saved.snapshot_index
+        self.snapshot_threshold = snapshot_threshold
                 
     def send_all(self, messages):
         for message in messages:
@@ -38,8 +40,10 @@ class Server:
         self.send_all(tick_resplies)
         self.fail_lost()
         self.apply_commit()
+        self.take_snapshot()
         self.answer_reads()
         self.status = self.describe()
+        
     def step(self):
         if self.failure is not None:
             self.transport.receive()
@@ -72,6 +76,9 @@ class Server:
         self.refuse_queue(self.reads_submitted, refusal)
     
     def apply_commit(self):
+        if self.store.last_applied < self.node.log.snapshot_index:
+            self.store.install_snapshot(self.node.snapshot)
+        
         while self.store.last_applied < self.node.commit_index:
             index = self.store.last_applied + 1
             command = self.node.log.entry_at(index).command
@@ -162,6 +169,11 @@ class Server:
                 
     def fail_lost(self):    
         for index, (term, future) in list(self.pending.items()):
+            if index <= self.node.log.snapshot_index:
+                del self.pending[index]
+                future.set_result(self.refusal("unknown_outcome"))
+                continue
+            
             lost = index > self.node.log.last_index or self.node.log.term_at(index) != term
 
             if lost:
@@ -187,6 +199,10 @@ class Server:
         term_and_vote = (node.current_term, node.voted_for)
         unsaved_from = node.log.unsaved_from
         
+        if node.log.snapshot_index != self.saved_snapshot_index:
+            self.persistence.save_snapshot(node.log.snapshot_index, node.log.snapshot_term, node.snapshot)
+            self.saved_snapshot_index = node.log.snapshot_index
+                   
         if term_and_vote == self.saved_term_and_vote and unsaved_from is None:
             return
 
@@ -198,3 +214,15 @@ class Server:
         self.persistence.save(node.current_term, node.voted_for, unsaved_from, entries)
         node.log.mark_saved()
         self.saved_term_and_vote = term_and_vote
+        
+    def take_snapshot(self):
+        if self.snapshot_threshold is None:
+            return
+
+        index = self.store.last_applied
+
+        if index - self.node.log.snapshot_index < self.snapshot_threshold:
+            return
+
+        self.node.compact(index, self.store.take_snapshot())
+        self.save()

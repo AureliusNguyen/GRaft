@@ -83,7 +83,13 @@ class SQLitePersistence(Persistence):
             raise ValueError("The snapshot is older than the saved one")
 
         text = json.dumps(snapshot)
+        held = self.conn.execute("select term from entries where idx = ?", (snapshot_index,)).fetchone()
+        agrees = held is not None and held[0] == snapshot_term
+        replaces_the_log = not agrees and snapshot_index > self.saved_snapshot_index()
 
         with self.conn:
             self.conn.execute("update snapshot set snapshot_index = ?, snapshot_term = ?, state = ? where id = 1", (snapshot_index, snapshot_term, text))
             self.conn.execute("delete from entries where idx <= ?", (snapshot_index,))
+            
+            if replaces_the_log:
+                self.conn.execute("delete from entries")

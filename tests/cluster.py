@@ -33,12 +33,39 @@ class WatchedTransport(Transport):
         return self.inner.receive()
 
 
+class WatchedStore(MemoryStore):
+    def __init__(self, applied):
+        super().__init__()
+        self.applied = applied
+
+    def apply(self, index, command):
+        agreed = self.applied.setdefault(index, command)
+        assert agreed == command, f"index {index} was applied as {agreed} on one node and as {command} on another"
+        return super().apply(index, command)
+
+
+def entries_of(node):
+    return node.log.entries_from(node.log.snapshot_index + 1)
+
+
+def entries_by_index(node):
+    return dict(enumerate(entries_of(node), start=node.log.snapshot_index + 1))
+
+
 def state_of(node):
-    return SavedState(node.current_term, node.voted_for, tuple(node.log.entries_from(1)))
+    return SavedState(
+        node.current_term,
+        node.voted_for,
+        tuple(entries_of(node)),
+        node.log.snapshot_index,
+        node.log.snapshot_term,
+        getattr(node, "snapshot", None),
+    )
 
 
 class Cluster:
-    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None):
+    def __init__(self, node_ids, seed, drop_rate=0.0, max_delay=1, folder=None, snapshot_threshold=None):
+        self.snapshot_threshold = snapshot_threshold
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
         self.node_ids = tuple(node_ids)
         self.seed = seed
@@ -49,7 +76,8 @@ class Cluster:
         self.failed = set()
         self.sent_log = []
         self.nodes, self.persistences, self.servers = {}, {}, {}
-        self.stores = {node_id: MemoryStore() for node_id in node_ids}
+        self.applied = {}
+        self.stores = {node_id: WatchedStore(self.applied) for node_id in node_ids}
         for node_id in node_ids:
             self.build(node_id)
         self.stopped = set()
@@ -84,7 +112,8 @@ class Cluster:
         transport = WatchedTransport(self.network.transport_for(node_id), lambda message: self.after_send(node_id, message))
         self.nodes[node_id] = node
         self.persistences[node_id] = persistence
-        self.servers[node_id] = Server(node, transport, self.stores[node_id], persistence)
+        options = {} if self.snapshot_threshold is None else {"snapshot_threshold": self.snapshot_threshold}
+        self.servers[node_id] = Server(node, transport, self.stores[node_id], persistence, **options)
 
     def after_send(self, node_id, message):
         if self.folder is not None:
@@ -135,7 +164,7 @@ class Cluster:
         assert node_id in self.crashed, f"{node_id} is not crashed"
         self.restarts[node_id] += 1
         if not keep_store:
-            self.stores[node_id] = MemoryStore()
+            self.stores[node_id] = WatchedStore(self.applied)
             self.applied_seen[node_id] = 0
         self.commit_seen[node_id] = 0
         self.build(node_id)
@@ -158,13 +187,20 @@ class Cluster:
             f"{node_id} crashed in term {held.current_term} with vote {held.voted_for}, "
             f"but its file holds term {saved.current_term} with vote {saved.voted_for}"
         )
+        assert (saved.snapshot_index, saved.snapshot_term, saved.snapshot) == (
+            held.snapshot_index,
+            held.snapshot_term,
+            held.snapshot,
+        ), f"{node_id} crashed with its log starting after index {held.snapshot_index}, but its file holds the snapshot of index {saved.snapshot_index}"
+        first = held.snapshot_index + 1
         unsaved_from = node.log.unsaved_from
-        must_hold = held.entries if during_a_send or unsaved_from is None else held.entries[: unsaved_from - 1]
+        must_hold = held.entries if during_a_send or unsaved_from is None else held.entries[: unsaved_from - first]
         assert saved.entries[: len(must_hold)] == must_hold and len(saved.entries) <= len(held.entries), (
             f"{node_id} crashed holding {held.entries} but its file holds {saved.entries}"
         )
-        for index in range(1, self.highest_commit[node_id] + 1):
-            assert index <= len(saved.entries) and saved.entries[index - 1] == self.committed[index], (
+        for index in range(first, self.highest_commit[node_id] + 1):
+            position = index - first
+            assert position < len(saved.entries) and saved.entries[position] == self.committed[index], (
                 f"{node_id} had committed index {index} as {self.committed[index]}, but its file does not hold it"
             )
 
@@ -206,18 +242,32 @@ class Cluster:
         return max(leaders, key=lambda node: node.current_term).propose(command)
 
     def logs(self):
-        return {node.node_id: node.log.entries_from(1) for node in self.running_nodes()}
+        return {node.node_id: entries_of(node) for node in self.running_nodes()}
 
     def logs_agree(self):
-        logs = list(self.logs().values())
-        return all(log == logs[0] for log in logs)
+        nodes = self.running_nodes()
+        if len({node.log.last_index for node in nodes}) > 1:
+            return False
+        agreed = {}
+        for node in nodes:
+            for index, entry in entries_by_index(node).items():
+                if agreed.setdefault(index, entry) != entry:
+                    return False
+        return True
 
     def followers_hold_the_leaders_log(self):
         if not self.is_stable():
             return False
         [leader] = self.leaders()
-        leader_log = self.nodes[leader].log.entries_from(1)
-        return all(log[: len(leader_log)] == leader_log for log in self.logs().values())
+        leader_node = self.nodes[leader]
+        leader_log = entries_by_index(leader_node)
+        for node in self.running_nodes():
+            if node.log.last_index < leader_node.log.last_index:
+                return False
+            held = entries_by_index(node)
+            if any(held[index] != entry for index, entry in leader_log.items() if index in held):
+                return False
+        return True
 
     def has_converged(self):
         return self.is_stable() and self.logs_agree()
@@ -282,7 +332,7 @@ class Cluster:
         )
 
     def check_log_terms(self, node_id, node):
-        terms = [entry.term for entry in node.log.entries_from(1)]
+        terms = [node.log.snapshot_term] + [entry.term for entry in entries_of(node)]
         assert terms == sorted(terms), f"{node_id} has log terms out of order: {terms}"
         assert (
             node.log.last_term <= node.current_term
@@ -291,16 +341,19 @@ class Cluster:
     def check_leader_only_appends(self, node_id, node):
         if node.role != Role.LEADER:
             return
-        now = node.log.entries_from(1)
-        before = self.log_of_leader.get((node_id, node.current_term), [])
-        assert (
-            now[: len(before)] == before
-        ), f"leader {node_id} changed its own log in term {node.current_term}: {before} became {now}"
-        self.log_of_leader[(node_id, node.current_term)] = now
+        first, now = node.log.snapshot_index + 1, entries_of(node)
+        before_first, before = self.log_of_leader.get((node_id, node.current_term), (first, []))
+        kept = before[first - before_first :]
+        assert now[: len(kept)] == kept, (
+            f"leader {node_id} changed its own log in term {node.current_term}: from index {first}, {kept} became {now}"
+        )
+        self.log_of_leader[(node_id, node.current_term)] = (first, now)
 
     def check_logs_match(self):
         logs = {
-            node_id: node.log.entries_from(1) for node_id, node in self.nodes.items() if node_id not in self.failed
+            node_id: (node.log.snapshot_index + 1, entries_of(node))
+            for node_id, node in self.nodes.items()
+            if node_id not in self.failed
         }
         node_ids = list(logs)
         for position, first in enumerate(node_ids):
@@ -308,11 +361,16 @@ class Cluster:
                 self.check_two_logs_match(first, logs[first], second, logs[second])
 
     def check_two_logs_match(self, first, first_log, second, second_log):
-        for length in range(min(len(first_log), len(second_log)), 0, -1):
-            if first_log[length - 1].term == second_log[length - 1].term:
-                assert first_log[:length] == second_log[:length], (
-                    f"{first} and {second} agree on the term at index {length} "
-                    f"but differ before it: {first_log[:length]} and {second_log[:length]}"
+        (first_start, first_entries), (second_start, second_entries) = first_log, second_log
+        lowest = max(first_start, second_start)
+        highest = min(first_start + len(first_entries), second_start + len(second_entries)) - 1
+        for index in range(highest, lowest - 1, -1):
+            if first_entries[index - first_start].term == second_entries[index - second_start].term:
+                first_part = first_entries[lowest - first_start : index - first_start + 1]
+                second_part = second_entries[lowest - second_start : index - second_start + 1]
+                assert first_part == second_part, (
+                    f"{first} and {second} agree on the term at index {index} "
+                    f"but differ before it: {first_part} and {second_part}"
                 )
                 return
 
@@ -326,6 +384,7 @@ class Cluster:
         )
         full_check = self.steps % FULL_COMMIT_CHECK_EVERY == 0
         first = 1 if full_check else max(self.commit_seen[node_id], 1)
+        first = max(first, node.log.snapshot_index + 1)
         for index in range(first, commit + 1):
             entry = node.log.entry_at(index)
             agreed = self.committed.setdefault(index, entry)

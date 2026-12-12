@@ -48,7 +48,18 @@ message Envelope {
         RequestVoteResponse request_vote_response = 2;
         AppendEntries append_entries = 3;
         AppendEntriesResponse append_entries_response = 4;
+        InstallSnapshot install_snapshot = 5;
     }
+}
+
+message InstallSnapshot {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    int64 snapshot_index = 4;
+    int64 snapshot_term = 5;
+    string snapshot = 6;
+    int64 heartbeat_round = 7;
 }
 
 message Delivered {

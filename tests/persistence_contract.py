@@ -524,3 +524,22 @@ def test_a_log_that_is_saved_and_compacted_at_random_can_always_be_loaded_back(n
                         assert state.snapshot == {"upto": log.snapshot_index}
         except (AssertionError, ValueError, IndexError) as error:
             raise AssertionError(f"seed {seed} failed after: {', '.join(history)}: {error!r}") from error
+
+
+def test_a_snapshot_that_disagrees_with_the_saved_entry_at_its_index_replaces_every_entry(new_persistence):
+    persistence = persistence_with(new_persistence, 3, None, 1, 1, 2, 2, 2)
+    persistence.save_snapshot(3, 3, SNAPSHOT)
+    assert persistence.load() == SavedState(3, None, (), 3, 3, SNAPSHOT)
+
+
+def test_a_snapshot_that_agrees_with_the_saved_entry_at_its_index_keeps_what_follows(new_persistence):
+    persistence = persistence_with(new_persistence, 3, None, 1, 1, 2, 2, 2)
+    persistence.save_snapshot(3, 2, SNAPSHOT)
+    assert persistence.load() == SavedState(3, None, entries(1, 1, 2, 2, 2)[3:], 3, 2, SNAPSHOT)
+
+
+def test_entries_can_be_saved_right_after_a_snapshot_that_replaced_the_log(new_persistence):
+    persistence = persistence_with(new_persistence, 3, None, 1, 1, 1, 1)
+    persistence.save_snapshot(2, 3, SNAPSHOT)
+    persistence.save(3, None, 3, entries(3, 3, start=3))
+    assert persistence.load() == SavedState(3, None, entries(3, 3, start=3), 2, 3, SNAPSHOT)

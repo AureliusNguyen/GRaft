@@ -43,12 +43,16 @@ class FakePersistence(Persistence):
         if snapshot_index < self.state.snapshot_index:
             raise ValueError("an older snapshot")
         covered = snapshot_index - self.state.snapshot_index
+        held = self.state.entries
+        agrees = 0 < covered <= len(held) and held[covered - 1].term == snapshot_term
         self.state = SavedState(
             self.state.current_term,
             self.state.voted_for,
-            self.state.entries[covered:],
+            held[covered:] if agrees or covered == 0 else (),
             snapshot_index,
             snapshot_term,
             snapshot,
         )
         self.snapshots = getattr(self, "snapshots", []) + [(snapshot_index, snapshot_term, snapshot)]
+        if self.journal is not None:
+            self.journal.append(("save_snapshot", snapshot_index, snapshot_term))

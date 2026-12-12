@@ -1,6 +1,6 @@
 from enum import Enum
 from graft.log import Log, LogEntry
-from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse
+from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot
 import random
 
 class Role(Enum):
@@ -27,6 +27,7 @@ class RaftNode:
         self.leader_id = None
         self.heartbeat_round = 0
         self.acked_round = {peer: 0 for peer in self.peers}
+        self.snapshot = None
         
         self.reset_election_timer()
 
@@ -136,6 +137,9 @@ class RaftNode:
         return heartbeats
     
     def append_entries_for(self, peer) -> AppendEntries:
+        if self.next_index[peer] <= self.log.snapshot_index:
+            return InstallSnapshot(sender=self.node_id, receiver=peer, term=self.current_term, snapshot_index=self.log.snapshot_index, snapshot_term=self.log.snapshot_term, snapshot=self.snapshot, heartbeat_round=self.heartbeat_round)
+        
         prev_log_index = self.next_index[peer] - 1
         prev_log_term = self.log.term_at(prev_log_index)
         entries = tuple(self.log.entries_from(self.next_index[peer]))
@@ -217,9 +221,9 @@ class RaftNode:
         return [self.append_entries_for(peer)]
     
     def handle(self, message) -> list:
-        if not isinstance(message, (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse)):
+        if not isinstance(message, (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot)):
             raise TypeError(f"Not a Raft message: {message!r}")
-
+        
         if message.receiver != self.node_id or message.sender not in self.peers:
             return []
         
@@ -234,6 +238,9 @@ class RaftNode:
         
         if isinstance(message, AppendEntriesResponse):
             return self.handle_append_entries_response(message)
+
+        if isinstance(message, InstallSnapshot):
+            return self.handle_install_snapshot(message)
                 
     def store_entries(self, prev_log_index, entries):
         for offset, entry in enumerate(entries, start=1):
@@ -251,11 +258,35 @@ class RaftNode:
         self.current_term = state.current_term
         self.voted_for = state.voted_for
         self.log = Log()
-        
+        self.log.install_snapshot(state.snapshot_index, state.snapshot_term)
+
         for entry in state.entries:
             self.log.append(entry)
-            
+
         self.log.mark_saved()
+        self.snapshot = state.snapshot
+        self.commit_index = state.snapshot_index
+    
+    def compact(self, index, snapshot):
+        self.log.compact(index)
+        self.snapshot = snapshot
+        
+    def handle_install_snapshot(self, message):
+        self.catch_up(message.term)
+
+        if message.term != self.current_term:
+            return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, False, 0, message.heartbeat_round)]
+
+        self.role = Role.FOLLOWER
+        self.reset_election_timer()
+        self.leader_id = message.sender
+
+        if message.snapshot_index > self.commit_index:
+            self.log.install_snapshot(message.snapshot_index, message.snapshot_term)
+            self.snapshot = message.snapshot
+            self.commit_index = message.snapshot_index
+
+        return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, True, message.snapshot_index, message.heartbeat_round)]
     
     def start_read(self):
         if self.role != Role.LEADER:
