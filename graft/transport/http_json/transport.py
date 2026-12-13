@@ -41,11 +41,13 @@ class HttpJsonTransport(Transport):
         self.http_server.server_close()
             
     def send(self, message):
-        if not self.running:
+        outbox = self.outboxes.get(message.receiver)
+
+        if not self.running or outbox is None:
             return
-        
+
         try:
-            self.outboxes[message.receiver].put_nowait(message)
+            outbox.put_nowait(message)
         except queue.Full:
             pass
             
