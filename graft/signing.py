@@ -1,4 +1,6 @@
 import json
+import hashlib
+
 from dataclasses import asdict, dataclass
 
 from cryptography.exceptions import InvalidSignature
@@ -6,8 +8,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
+from graft.pbft.messages import Commit, PrePrepare, Prepare
 
-MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse)
+MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit)
 
 @dataclass(frozen=True)
 class SignedMessage:
@@ -34,14 +37,19 @@ def public_key_from_bytes(public_key):
 def public_key_of(private_key) -> bytes:
     return private_key_from_bytes(private_key).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
-def bytes_to_sign(message) -> bytes:
-    if type(message) not in MESSAGE_TYPES:
-        raise TypeError(f"Not a Raft message: {message!r}")
-
-    data = {"type": type(message).__name__, **asdict(message)}
-
+def json_bytes(data) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
 
+
+def bytes_to_sign(message) -> bytes:
+    if type(message) not in MESSAGE_TYPES:
+        raise TypeError(f"Not a message: {message!r}")
+
+    return json_bytes({"type": type(message).__name__, **asdict(message)})
+
+
+def digest(request) -> str:
+    return hashlib.sha256(json_bytes(asdict(request))).hexdigest()
 
 class Signer:
     def __init__(self, node_id, private_key):
