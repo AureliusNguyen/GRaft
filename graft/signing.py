@@ -1,0 +1,78 @@
+import json
+from dataclasses import asdict, dataclass
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
+
+MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse)
+
+@dataclass(frozen=True)
+class SignedMessage:
+    message: object
+    signature: bytes
+    
+def generate_private_key() -> bytes:
+    return Ed25519PrivateKey.generate().private_bytes_raw()
+
+
+def private_key_from_bytes(private_key):
+    if not isinstance(private_key, bytes) or len(private_key) != 32:
+        raise ValueError("A private key is 32 bytes")
+
+    return Ed25519PrivateKey.from_private_bytes(private_key)
+
+def public_key_from_bytes(public_key):
+    if not isinstance(public_key, bytes) or len(public_key) != 32:
+        raise ValueError("A public key is 32 bytes")
+
+    return Ed25519PublicKey.from_public_bytes(public_key)
+
+
+def public_key_of(private_key) -> bytes:
+    return private_key_from_bytes(private_key).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+def bytes_to_sign(message) -> bytes:
+    if type(message) not in MESSAGE_TYPES:
+        raise TypeError(f"Not a Raft message: {message!r}")
+
+    data = {"type": type(message).__name__, **asdict(message)}
+
+    return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+
+
+class Signer:
+    def __init__(self, node_id, private_key):
+        self.node_id = node_id
+        self.private_key = private_key_from_bytes(private_key)
+
+    def sign(self, message) -> SignedMessage:
+        data = bytes_to_sign(message)
+
+        if message.sender != self.node_id:
+            raise ValueError("A node signs only its own messages")
+
+        return SignedMessage(message, self.private_key.sign(data))
+
+
+class Verifier:
+    def __init__(self, public_keys):
+        self.public_keys = {node_id: public_key_from_bytes(key) for node_id, key in public_keys.items()}
+
+    def verify(self, signed) -> bool:
+        if not isinstance(signed, SignedMessage) or type(signed.message) not in MESSAGE_TYPES:
+            return False
+
+        key = self.public_keys.get(signed.message.sender)
+
+        if key is None or not isinstance(signed.signature, bytes):
+            return False
+
+        try:
+            key.verify(signed.signature, bytes_to_sign(signed.message))
+        except InvalidSignature:
+            return False
+
+        return True
