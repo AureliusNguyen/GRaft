@@ -51,6 +51,12 @@ message Envelope {
         InstallSnapshot install_snapshot = 5;
         PreVote pre_vote = 6;
         PreVoteResponse pre_vote_response = 7;
+        SignedPrePrepare pre_prepare = 8;
+        SignedPrepare prepare = 9;
+        SignedCommit commit = 10;
+        SignedCheckpoint checkpoint = 11;
+        SignedViewChange view_change = 12;
+        SignedNewView new_view = 13;
     }
 }
 
@@ -77,6 +83,89 @@ message PreVoteResponse {
     string receiver = 2;
     int64 term = 3;
     bool vote_granted = 4;
+}
+
+message Request {
+    string operation = 1;
+    int64 timestamp = 2;
+    string client = 3;
+}
+
+message PrePrepare {
+    string sender = 1;
+    int64 view = 2;
+    int64 sequence_number = 3;
+    string digest = 4;
+    Request request = 5;
+}
+
+message Prepare {
+    string sender = 1;
+    int64 view = 2;
+    int64 sequence_number = 3;
+    string digest = 4;
+}
+
+message Commit {
+    string sender = 1;
+    int64 view = 2;
+    int64 sequence_number = 3;
+    string digest = 4;
+}
+
+message Checkpoint {
+    string sender = 1;
+    int64 sequence_number = 2;
+    string digest = 3;
+}
+
+message SignedPrePrepare {
+    PrePrepare message = 1;
+    bytes signature = 2;
+}
+
+message SignedPrepare {
+    Prepare message = 1;
+    bytes signature = 2;
+}
+
+message SignedCommit {
+    Commit message = 1;
+    bytes signature = 2;
+}
+
+message SignedCheckpoint {
+    Checkpoint message = 1;
+    bytes signature = 2;
+}
+
+message PreparedCertificate {
+    SignedPrePrepare pre_prepare = 1;
+    repeated SignedPrepare prepares = 2;
+}
+
+message ViewChange {
+    string sender = 1;
+    int64 view = 2;
+    repeated PreparedCertificate prepared = 3;
+    repeated SignedCheckpoint checkpoint = 4;
+}
+
+message SignedViewChange {
+    ViewChange message = 1;
+    bytes signature = 2;
+}
+
+message NewView {
+    string sender = 1;
+    int64 view = 2;
+    repeated SignedViewChange view_changes = 3;
+    repeated SignedPrePrepare pre_prepares = 4;
+}
+
+message SignedNewView {
+    NewView message = 1;
+    bytes signature = 2;
 }
 
 message Delivered {

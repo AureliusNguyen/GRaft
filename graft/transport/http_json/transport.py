@@ -75,7 +75,7 @@ class HttpJsonTransport(Transport):
                 try:
                     message = deserialize(body)
                     inbox.put(message)
-                except ValueError:
+                except (ValueError, RecursionError):
                     self.send_error(400)
                     return
                 

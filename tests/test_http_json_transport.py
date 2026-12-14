@@ -172,6 +172,12 @@ def test_a_malformed_body_is_refused_with_400(transports, addresses, body):
     assert transports["b"].receive() == []
 
 
+def test_a_body_nested_far_too_deep_is_refused_with_400(transports, addresses):
+    assert post(addresses["b"][1], "[" * 100000 + "]" * 100000) == 400
+    time.sleep(FAST)
+    assert transports["b"].receive() == []
+
+
 def test_the_transport_keeps_working_after_malformed_requests(transports, addresses):
     for _ in range(5):
         post(addresses["b"][1], "garbage")

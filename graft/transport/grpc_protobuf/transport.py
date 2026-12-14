@@ -25,7 +25,7 @@ class Receiver(raft_pb2_grpc.RaftServicer):
     def Deliver(self, envelope, context):
         try:
             self.inbox.put(from_envelope(envelope))
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
 
         return raft_pb2.Delivered()

@@ -3,6 +3,8 @@ from dataclasses import asdict, fields
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.signing import SignedMessage
+from graft.transport.http_json.pbft_serde import SIGNED_TYPES, deserialize_signed, serialize_signed
 
 MESSAGE_TYPES = {
     "RequestVote": RequestVote,
@@ -15,6 +17,9 @@ MESSAGE_TYPES = {
 }
 
 def serialize(message) -> str:
+    if isinstance(message, SignedMessage):
+        return serialize_signed(message)
+    
     if type(message) not in MESSAGE_TYPES.values():
         raise TypeError(f"not a Raft message: {message!r}")
     
@@ -30,6 +35,10 @@ def deserialize(text: str):
         raise ValueError("a message must be a JSON object")
     
     type_name = data.pop("type", None)
+    
+    if isinstance(type_name, str) and type_name in SIGNED_TYPES:
+        return deserialize_signed(type_name, data)
+    
     if not isinstance(type_name, str) or type_name not in MESSAGE_TYPES:
         raise ValueError(f"unknown message type: {type_name!r}")
     

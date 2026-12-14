@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(graft/transport/grpc_protobuf/raft.proto\x12\x05graft\")\n\x08LogEntry\x12\x0c\n\x04term\x18\x01 \x01(\x03\x12\x0f\n\x07\x63ommand\x18\x02 \x01(\t\"l\n\x0bRequestVote\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0elast_log_index\x18\x04 \x01(\x03\x12\x15\n\rlast_log_term\x18\x05 \x01(\x03\"[\n\x13RequestVoteResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x14\n\x0cvote_granted\x18\x04 \x01(\x08\"\xc0\x01\n\rAppendEntries\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0eprev_log_index\x18\x04 \x01(\x03\x12\x15\n\rprev_log_term\x18\x05 \x01(\x03\x12 \n\x07\x65ntries\x18\x06 \x03(\x0b\x32\x0f.graft.LogEntry\x12\x15\n\rleader_commit\x18\x07 \x01(\x03\x12\x17\n\x0fheartbeat_round\x18\x08 \x01(\x03\"\x86\x01\n\x15\x41ppendEntriesResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x0f\n\x07success\x18\x04 \x01(\x08\x12\x13\n\x0bmatch_index\x18\x05 \x01(\x03\x12\x17\n\x0fheartbeat_round\x18\x06 \x01(\x03\"\xfc\x02\n\x08\x45nvelope\x12*\n\x0crequest_vote\x18\x01 \x01(\x0b\x32\x12.graft.RequestVoteH\x00\x12;\n\x15request_vote_response\x18\x02 \x01(\x0b\x32\x1a.graft.RequestVoteResponseH\x00\x12.\n\x0e\x61ppend_entries\x18\x03 \x01(\x0b\x32\x14.graft.AppendEntriesH\x00\x12?\n\x17\x61ppend_entries_response\x18\x04 \x01(\x0b\x32\x1c.graft.AppendEntriesResponseH\x00\x12\x32\n\x10install_snapshot\x18\x05 \x01(\x0b\x32\x16.graft.InstallSnapshotH\x00\x12\"\n\x08pre_vote\x18\x06 \x01(\x0b\x32\x0e.graft.PreVoteH\x00\x12\x33\n\x11pre_vote_response\x18\x07 \x01(\x0b\x32\x16.graft.PreVoteResponseH\x00\x42\t\n\x07message\"\x9b\x01\n\x0fInstallSnapshot\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0esnapshot_index\x18\x04 \x01(\x03\x12\x15\n\rsnapshot_term\x18\x05 \x01(\x03\x12\x10\n\x08snapshot\x18\x06 \x01(\t\x12\x17\n\x0fheartbeat_round\x18\x07 \x01(\x03\"h\n\x07PreVote\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0elast_log_index\x18\x04 \x01(\x03\x12\x15\n\rlast_log_term\x18\x05 \x01(\x03\"W\n\x0fPreVoteResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x14\n\x0cvote_granted\x18\x04 \x01(\x08\"\x0b\n\tDelivered24\n\x04Raft\x12,\n\x07\x44\x65liver\x12\x0f.graft.Envelope\x1a\x10.graft.Deliveredb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(graft/transport/grpc_protobuf/raft.proto\x12\x05graft\")\n\x08LogEntry\x12\x0c\n\x04term\x18\x01 \x01(\x03\x12\x0f\n\x07\x63ommand\x18\x02 \x01(\t\"l\n\x0bRequestVote\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0elast_log_index\x18\x04 \x01(\x03\x12\x15\n\rlast_log_term\x18\x05 \x01(\x03\"[\n\x13RequestVoteResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x14\n\x0cvote_granted\x18\x04 \x01(\x08\"\xc0\x01\n\rAppendEntries\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0eprev_log_index\x18\x04 \x01(\x03\x12\x15\n\rprev_log_term\x18\x05 \x01(\x03\x12 \n\x07\x65ntries\x18\x06 \x03(\x0b\x32\x0f.graft.LogEntry\x12\x15\n\rleader_commit\x18\x07 \x01(\x03\x12\x17\n\x0fheartbeat_round\x18\x08 \x01(\x03\"\x86\x01\n\x15\x41ppendEntriesResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x0f\n\x07success\x18\x04 \x01(\x08\x12\x13\n\x0bmatch_index\x18\x05 \x01(\x03\x12\x17\n\x0fheartbeat_round\x18\x06 \x01(\x03\"\x85\x05\n\x08\x45nvelope\x12*\n\x0crequest_vote\x18\x01 \x01(\x0b\x32\x12.graft.RequestVoteH\x00\x12;\n\x15request_vote_response\x18\x02 \x01(\x0b\x32\x1a.graft.RequestVoteResponseH\x00\x12.\n\x0e\x61ppend_entries\x18\x03 \x01(\x0b\x32\x14.graft.AppendEntriesH\x00\x12?\n\x17\x61ppend_entries_response\x18\x04 \x01(\x0b\x32\x1c.graft.AppendEntriesResponseH\x00\x12\x32\n\x10install_snapshot\x18\x05 \x01(\x0b\x32\x16.graft.InstallSnapshotH\x00\x12\"\n\x08pre_vote\x18\x06 \x01(\x0b\x32\x0e.graft.PreVoteH\x00\x12\x33\n\x11pre_vote_response\x18\x07 \x01(\x0b\x32\x16.graft.PreVoteResponseH\x00\x12.\n\x0bpre_prepare\x18\x08 \x01(\x0b\x32\x17.graft.SignedPrePrepareH\x00\x12\'\n\x07prepare\x18\t \x01(\x0b\x32\x14.graft.SignedPrepareH\x00\x12%\n\x06\x63ommit\x18\n \x01(\x0b\x32\x13.graft.SignedCommitH\x00\x12-\n\ncheckpoint\x18\x0b \x01(\x0b\x32\x17.graft.SignedCheckpointH\x00\x12.\n\x0bview_change\x18\x0c \x01(\x0b\x32\x17.graft.SignedViewChangeH\x00\x12(\n\x08new_view\x18\r \x01(\x0b\x32\x14.graft.SignedNewViewH\x00\x42\t\n\x07message\"\x9b\x01\n\x0fInstallSnapshot\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0esnapshot_index\x18\x04 \x01(\x03\x12\x15\n\rsnapshot_term\x18\x05 \x01(\x03\x12\x10\n\x08snapshot\x18\x06 \x01(\t\x12\x17\n\x0fheartbeat_round\x18\x07 \x01(\x03\"h\n\x07PreVote\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x16\n\x0elast_log_index\x18\x04 \x01(\x03\x12\x15\n\rlast_log_term\x18\x05 \x01(\x03\"W\n\x0fPreVoteResponse\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x10\n\x08receiver\x18\x02 \x01(\t\x12\x0c\n\x04term\x18\x03 \x01(\x03\x12\x14\n\x0cvote_granted\x18\x04 \x01(\x08\"?\n\x07Request\x12\x11\n\toperation\x18\x01 \x01(\t\x12\x11\n\ttimestamp\x18\x02 \x01(\x03\x12\x0e\n\x06\x63lient\x18\x03 \x01(\t\"t\n\nPrePrepare\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x0c\n\x04view\x18\x02 \x01(\x03\x12\x17\n\x0fsequence_number\x18\x03 \x01(\x03\x12\x0e\n\x06\x64igest\x18\x04 \x01(\t\x12\x1f\n\x07request\x18\x05 \x01(\x0b\x32\x0e.graft.Request\"P\n\x07Prepare\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x0c\n\x04view\x18\x02 \x01(\x03\x12\x17\n\x0fsequence_number\x18\x03 \x01(\x03\x12\x0e\n\x06\x64igest\x18\x04 \x01(\t\"O\n\x06\x43ommit\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x0c\n\x04view\x18\x02 \x01(\x03\x12\x17\n\x0fsequence_number\x18\x03 \x01(\x03\x12\x0e\n\x06\x64igest\x18\x04 \x01(\t\"E\n\nCheckpoint\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x17\n\x0fsequence_number\x18\x02 \x01(\x03\x12\x0e\n\x06\x64igest\x18\x03 \x01(\t\"I\n\x10SignedPrePrepare\x12\"\n\x07message\x18\x01 \x01(\x0b\x32\x11.graft.PrePrepare\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"C\n\rSignedPrepare\x12\x1f\n\x07message\x18\x01 \x01(\x0b\x32\x0e.graft.Prepare\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"A\n\x0cSignedCommit\x12\x1e\n\x07message\x18\x01 \x01(\x0b\x32\r.graft.Commit\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"I\n\x10SignedCheckpoint\x12\"\n\x07message\x18\x01 \x01(\x0b\x32\x11.graft.Checkpoint\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"k\n\x13PreparedCertificate\x12,\n\x0bpre_prepare\x18\x01 \x01(\x0b\x32\x17.graft.SignedPrePrepare\x12&\n\x08prepares\x18\x02 \x03(\x0b\x32\x14.graft.SignedPrepare\"\x85\x01\n\nViewChange\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x0c\n\x04view\x18\x02 \x01(\x03\x12,\n\x08prepared\x18\x03 \x03(\x0b\x32\x1a.graft.PreparedCertificate\x12+\n\ncheckpoint\x18\x04 \x03(\x0b\x32\x17.graft.SignedCheckpoint\"I\n\x10SignedViewChange\x12\"\n\x07message\x18\x01 \x01(\x0b\x32\x11.graft.ViewChange\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"\x85\x01\n\x07NewView\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x0c\n\x04view\x18\x02 \x01(\x03\x12-\n\x0cview_changes\x18\x03 \x03(\x0b\x32\x17.graft.SignedViewChange\x12-\n\x0cpre_prepares\x18\x04 \x03(\x0b\x32\x17.graft.SignedPrePrepare\"C\n\rSignedNewView\x12\x1f\n\x07message\x18\x01 \x01(\x0b\x32\x0e.graft.NewView\x12\x11\n\tsignature\x18\x02 \x01(\x0c\"\x0b\n\tDelivered24\n\x04Raft\x12,\n\x07\x44\x65liver\x12\x0f.graft.Envelope\x1a\x10.graft.Deliveredb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -42,15 +42,43 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_APPENDENTRIESRESPONSE']._serialized_start=493
   _globals['_APPENDENTRIESRESPONSE']._serialized_end=627
   _globals['_ENVELOPE']._serialized_start=630
-  _globals['_ENVELOPE']._serialized_end=1010
-  _globals['_INSTALLSNAPSHOT']._serialized_start=1013
-  _globals['_INSTALLSNAPSHOT']._serialized_end=1168
-  _globals['_PREVOTE']._serialized_start=1170
-  _globals['_PREVOTE']._serialized_end=1274
-  _globals['_PREVOTERESPONSE']._serialized_start=1276
-  _globals['_PREVOTERESPONSE']._serialized_end=1363
-  _globals['_DELIVERED']._serialized_start=1365
-  _globals['_DELIVERED']._serialized_end=1376
-  _globals['_RAFT']._serialized_start=1378
-  _globals['_RAFT']._serialized_end=1430
+  _globals['_ENVELOPE']._serialized_end=1275
+  _globals['_INSTALLSNAPSHOT']._serialized_start=1278
+  _globals['_INSTALLSNAPSHOT']._serialized_end=1433
+  _globals['_PREVOTE']._serialized_start=1435
+  _globals['_PREVOTE']._serialized_end=1539
+  _globals['_PREVOTERESPONSE']._serialized_start=1541
+  _globals['_PREVOTERESPONSE']._serialized_end=1628
+  _globals['_REQUEST']._serialized_start=1630
+  _globals['_REQUEST']._serialized_end=1693
+  _globals['_PREPREPARE']._serialized_start=1695
+  _globals['_PREPREPARE']._serialized_end=1811
+  _globals['_PREPARE']._serialized_start=1813
+  _globals['_PREPARE']._serialized_end=1893
+  _globals['_COMMIT']._serialized_start=1895
+  _globals['_COMMIT']._serialized_end=1974
+  _globals['_CHECKPOINT']._serialized_start=1976
+  _globals['_CHECKPOINT']._serialized_end=2045
+  _globals['_SIGNEDPREPREPARE']._serialized_start=2047
+  _globals['_SIGNEDPREPREPARE']._serialized_end=2120
+  _globals['_SIGNEDPREPARE']._serialized_start=2122
+  _globals['_SIGNEDPREPARE']._serialized_end=2189
+  _globals['_SIGNEDCOMMIT']._serialized_start=2191
+  _globals['_SIGNEDCOMMIT']._serialized_end=2256
+  _globals['_SIGNEDCHECKPOINT']._serialized_start=2258
+  _globals['_SIGNEDCHECKPOINT']._serialized_end=2331
+  _globals['_PREPAREDCERTIFICATE']._serialized_start=2333
+  _globals['_PREPAREDCERTIFICATE']._serialized_end=2440
+  _globals['_VIEWCHANGE']._serialized_start=2443
+  _globals['_VIEWCHANGE']._serialized_end=2576
+  _globals['_SIGNEDVIEWCHANGE']._serialized_start=2578
+  _globals['_SIGNEDVIEWCHANGE']._serialized_end=2651
+  _globals['_NEWVIEW']._serialized_start=2654
+  _globals['_NEWVIEW']._serialized_end=2787
+  _globals['_SIGNEDNEWVIEW']._serialized_start=2789
+  _globals['_SIGNEDNEWVIEW']._serialized_end=2856
+  _globals['_DELIVERED']._serialized_start=2858
+  _globals['_DELIVERED']._serialized_end=2869
+  _globals['_RAFT']._serialized_start=2871
+  _globals['_RAFT']._serialized_end=2923
 # @@protoc_insertion_point(module_scope)

@@ -153,6 +153,15 @@ def test_a_hand_made_grpc_call_is_delivered(transports, addresses):
     assert receive_all(transports["a"], 1) == [message]
 
 
+def test_a_command_nested_far_too_deep_is_refused_as_an_invalid_argument(transports, addresses):
+    bad = to_envelope(heartbeat("b", "a"))
+    bad.append_entries.entries.add(term=1, command="[" * 100000 + "]" * 100000)
+    with pytest.raises(grpc.RpcError) as error:
+        deliver_by_hand(addresses["a"][1], bad)
+    assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+    assert transports["a"].receive() == []
+
+
 def test_an_envelope_without_a_message_is_refused_and_the_transport_keeps_working(transports, addresses):
     with pytest.raises(grpc.RpcError) as error:
         deliver_by_hand(addresses["a"][1], raft_pb2.Envelope())
