@@ -1,9 +1,10 @@
 """A simulated PBFT cluster: messages arrive late, in any order and more than once, and some replicas lie."""
 
+import hashlib
 import random
 
-from graft.pbft.messages import NULL_REQUEST, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import Replica
+from graft.pbft.messages import NULL_REQUEST, Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.replica import LOG_SIZE, Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
 DUPLICATE_RATE = 0.1
@@ -14,8 +15,12 @@ def request(number):
     return Request(operation={"op": "set", "key": f"k{number % 5}", "value": number}, timestamp=number, client=f"c{number % 3}")
 
 
+def state_digest(requests):
+    return hashlib.sha256(repr(requests).encode()).hexdigest()
+
+
 class PbftCluster:
-    def __init__(self, replica_ids, seed, liars=(), liars_lie=True):
+    def __init__(self, replica_ids, seed, liars=(), liars_lie=True, log_size=LOG_SIZE, checkpoint_interval=None):
         self.rng = random.Random(seed)
         self.ids = sorted(replica_ids)
         self.liars = set(liars)
@@ -23,14 +28,19 @@ class PbftCluster:
         self.keys = {replica_id: generate_private_key() for replica_id in self.ids}
         public_keys = {replica_id: public_key_of(key) for replica_id, key in self.keys.items()}
         self.honest = {
-            replica_id: Replica(replica_id, self.keys[replica_id], public_keys) for replica_id in self.ids if replica_id not in self.liars
+            replica_id: Replica(replica_id, self.keys[replica_id], public_keys, log_size=log_size)
+            for replica_id in self.ids
+            if replica_id not in self.liars
         }
+        self.checkpoint_interval = checkpoint_interval
+        self.logs = {replica_id: [] for replica_id in self.honest}
+        self.checkpoints_taken = {replica_id: 0 for replica_id in self.honest}
+        self.isolated = set()
         self.in_flight = []
         self.lies_told = set()
         self.requests_seen = {}
         self.view_changes_seen = {}
         self.decided = {}
-        self.checked = {}
         self.steps = 0
 
     def primary_of(self, view):
@@ -59,7 +69,25 @@ class PbftCluster:
 
     def propose(self, proposed):
         primary = self.primary
-        self.multicast(primary, self.honest[primary].propose(proposed))
+        sent = self.honest[primary].propose(proposed)
+        self.multicast(primary, sent)
+        self.observe()
+        return bool(sent)
+
+    def propose_all(self, requests):
+        waiting = list(requests)
+        while waiting:
+            while waiting and self.propose(waiting[0]):
+                waiting.pop(0)
+            before = self.steps
+            self.run()
+            assert not waiting or self.steps > before, "the primary cannot propose and nothing is in flight"
+
+    def isolate(self, replica_id):
+        self.isolated.add(replica_id)
+
+    def reconnect(self, replica_id):
+        self.isolated.discard(replica_id)
 
     def crash(self, replica_id):
         del self.honest[replica_id]
@@ -68,6 +96,7 @@ class PbftCluster:
     def start_view_change(self, replica_ids=None):
         for replica_id in sorted(self.honest) if replica_ids is None else replica_ids:
             self.multicast(replica_id, self.honest[replica_id].start_view_change())
+        self.observe()
 
     def equivocate(self, sequence_number, request_for, view=0):
         liar = self.primary_of(view)
@@ -132,8 +161,23 @@ class PbftCluster:
     def anything_prepared(self, view_changes):
         return any(signed.message.prepared for signed in view_changes)
 
+    def lie_about_a_checkpoint(self, liar, sequence_number):
+        victim = self.rng.choice(sorted(self.honest))
+        for receiver in self.honest:
+            self.send(receiver, self.sign(Checkpoint(liar, sequence_number, state_digest(["a lie"]))))
+            self.send(receiver, self.forge(Checkpoint(victim, sequence_number, state_digest(["a lie"])), liar))
+            self.send(receiver, self.forge(Checkpoint(victim, sequence_number + 1_000, state_digest(["a lie"])), liar))
+            if self.rng.random() < 0.5:
+                self.send(receiver, self.sign(Checkpoint(liar, sequence_number + 1_000_000, state_digest(["a lie"]))))
+
     def lie(self, liar, signed):
         message = signed.message
+        if isinstance(message, Checkpoint):
+            told = (liar, "checkpoint", message.sequence_number)
+            real = message.sequence_number <= max(self.commit_indexes().values())
+            if real and told not in self.lies_told:
+                self.lies_told.add(told)
+                self.lie_about_a_checkpoint(liar, message.sequence_number)
         if isinstance(message, (PrePrepare, Prepare, Commit)):
             told = (liar, "request", message.view, message.sequence_number)
             if told not in self.lies_told:
@@ -148,11 +192,13 @@ class PbftCluster:
     def must_wait(self, receiver, signed):
         replica = self.honest[receiver]
         message = signed.message
-        if isinstance(message, (ViewChange, NewView)):
+        if receiver in self.isolated:
+            return True
+        if isinstance(message, (ViewChange, NewView, Checkpoint)):
             return False
         if message.view > replica.view:
             return True
-        return message.view == replica.view and replica.in_view_change and isinstance(message, PrePrepare)
+        return message.view == replica.view and replica.in_view_change
 
     def deliver_one(self):
         ready = [position for position, (receiver, signed) in enumerate(self.in_flight) if not self.must_wait(receiver, signed)]
@@ -171,8 +217,33 @@ class PbftCluster:
         if self.liars_lie:
             for liar in sorted(self.liars):
                 self.lie(liar, signed)
+        self.observe()
         self.check_safety(getattr(message, "sequence_number", None))
         return True
+
+    def observe(self):
+        for replica_id, replica in self.honest.items():
+            log = self.logs[replica_id]
+            while len(log) < replica.commit_index:
+                number = len(log) + 1
+                assert replica.committed_local(number), f"{replica_id} skipped {number}"
+                if number > replica.low_watermark:
+                    committed = replica.request_at(number)
+                else:
+                    assert number in self.decided, f"{replica_id} jumped over {number}, which no honest replica committed"
+                    committed = self.decided[number]
+                decided = self.decided.setdefault(number, committed)
+                assert committed == decided, f"two requests committed at {number}: {replica_id} has {committed}, decided was {decided}"
+                log.append(committed)
+            self.take_checkpoints(replica_id, replica)
+
+    def take_checkpoints(self, replica_id, replica):
+        if not self.checkpoint_interval:
+            return
+        while self.checkpoints_taken[replica_id] + self.checkpoint_interval <= replica.commit_index:
+            self.checkpoints_taken[replica_id] += self.checkpoint_interval
+            number = self.checkpoints_taken[replica_id]
+            self.multicast(replica_id, replica.take_checkpoint(number, state_digest(self.logs[replica_id][:number])))
 
     def run(self, steps=None):
         taken = 0
@@ -194,14 +265,7 @@ class PbftCluster:
             for view, requests in prepared.items():
                 different = [each for each in requests.values() if each != next(iter(requests.values()))]
                 assert not different, f"two requests prepared at {number} in view {view}: {requests}"
-        for replica_id, replica in self.honest.items():
-            first = 1 if sequence_number is None else self.checked.get(replica_id, 0) + 1
-            self.checked[replica_id] = replica.commit_index
-            for number in range(first, replica.commit_index + 1):
-                assert replica.committed_local(number), f"{replica_id} skipped {number}"
-                committed = replica.request_at(number)
-                decided = self.decided.setdefault(number, committed)
-                assert committed == decided, f"two requests committed at {number}: {replica_id} has {committed}, decided was {decided}"
+        self.observe()
 
     def views(self):
         return {replica_id: replica.view for replica_id, replica in self.honest.items()}
@@ -210,5 +274,7 @@ class PbftCluster:
         return {replica_id: replica.commit_index for replica_id, replica in self.honest.items()}
 
     def committed_requests(self, replica_id):
-        replica = self.honest[replica_id]
-        return [replica.request_at(sequence_number) for sequence_number in range(1, replica.commit_index + 1)]
+        return list(self.logs[replica_id])
+
+    def low_watermarks(self):
+        return {replica_id: replica.low_watermark for replica_id, replica in self.honest.items()}

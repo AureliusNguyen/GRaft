@@ -44,7 +44,13 @@ class ViewChange:
     sender: str
     view: int
     prepared: tuple
+    checkpoint: tuple = ()
 
+@dataclass(frozen=True)
+class Checkpoint:
+    sender: str
+    sequence_number: int
+    digest: str
 
 @dataclass(frozen=True)
 class NewView:

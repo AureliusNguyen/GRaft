@@ -1,9 +1,14 @@
-from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, NULL_REQUEST
+from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, NULL_REQUEST, Checkpoint
 from graft.signing import Signer, Verifier, digest, public_key_of
 
 
+LOG_SIZE = 200
+
+def stable_number(proof) -> int:
+    return proof[0].message.sequence_number if proof else 0
+
 class Replica:
-    def __init__(self, replica_id, private_key, public_keys):
+    def __init__(self, replica_id, private_key, public_keys, log_size=LOG_SIZE):
         if public_keys.get(replica_id) != public_key_of(private_key):
             raise ValueError("The private key does not belong to this replica")
 
@@ -23,16 +28,23 @@ class Replica:
         self.in_view_change = False
         self.prepared_certificates = {}
         self.committed = {}
-    
+        self.log_size = log_size
+        self.low_watermark = 0
+        self.stable_checkpoint = ()
+        self.checkpoints = {}
+
     def primary_of(self, view):
         return self.replicas[view % len(self.replicas)]
-    
+
     @property
     def primary(self):
         return self.primary_of(self.view)
 
     def propose(self, request) -> list:
         if self.primary != self.replica_id or self.in_view_change:
+            return []
+
+        if self.sequence_number >= self.high_watermark:
             return []
 
         self.sequence_number += 1
@@ -57,7 +69,7 @@ class Replica:
             return []
 
         return self.accept_pre_prepare(signed)
-    
+
     def accept_pre_prepare(self, signed) -> list:
         message = signed.message
         self.pre_prepares[message.sequence_number] = signed
@@ -67,8 +79,8 @@ class Replica:
         return [prepare] + self.try_to_commit(message.sequence_number)
 
     def in_current_view(self, message) -> bool:
-        return message.view == self.view and message.sequence_number >= 1
-    
+        return message.view == self.view and self.low_watermark < message.sequence_number <= self.high_watermark
+
     def handle_prepare(self, signed) -> list:
         message = signed.message
 
@@ -81,10 +93,10 @@ class Replica:
 
     def handle_commit(self, signed) -> list:
         message = signed.message
-        
+
         if not self.in_current_view(message):
             return []
-        
+
         self.commits.setdefault(message.sequence_number, {}).setdefault(message.sender, signed)
 
         return self.try_to_commit(message.sequence_number)
@@ -98,14 +110,14 @@ class Replica:
         return sequence_number in self.pre_prepares and self.count_matching(self.prepares, sequence_number) >= self.quorum - 1
 
     def committed_local(self, sequence_number) -> bool:
-        return sequence_number in self.committed
-    
+        return sequence_number <= self.low_watermark or sequence_number in self.committed
+
     def make_prepared_certificate(self, sequence_number) -> PreparedCertificate:
         accepted = self.pre_prepares[sequence_number]
         prepares = [signed for _, signed in sorted(self.prepares.get(sequence_number, {}).items()) if signed.message.digest == accepted.message.digest]
 
         return PreparedCertificate(accepted, tuple(prepares))
-    
+
     def request_at(self, sequence_number):
         if sequence_number in self.committed:
             return self.committed[sequence_number]
@@ -139,7 +151,7 @@ class Replica:
 
     def is_ahead(self, view) -> bool:
         return view > self.view or (view == self.view and self.in_view_change)
-    
+
     def enter_view(self, view):
         self.view = view
         self.in_view_change = True
@@ -155,15 +167,18 @@ class Replica:
     def own_view_change(self):
         certificates = tuple(certificate for _, certificate in sorted(self.prepared_certificates.items()))
 
-        return self.signer.sign(ViewChange(self.replica_id, self.view, certificates))
+        return self.signer.sign(ViewChange(self.replica_id, self.view, certificates, self.stable_checkpoint))
 
-    def valid_certificate(self, certificate, new_view) -> bool:
+    def valid_certificate(self, certificate, new_view, stable) -> bool:
         if not isinstance(certificate, PreparedCertificate) or not self.verifier.verify(certificate.pre_prepare):
             return False
 
         accepted = certificate.pre_prepare.message
 
-        if not isinstance(accepted, PrePrepare) or not 0 <= accepted.view < new_view or accepted.sequence_number < 1:
+        if not isinstance(accepted, PrePrepare) or not 0 <= accepted.view < new_view:
+            return False
+
+        if not stable < accepted.sequence_number <= stable + self.log_size:
             return False
 
         if accepted.sender != self.primary_of(accepted.view):
@@ -193,7 +208,12 @@ class Replica:
 
         message = signed.message
 
-        if not all(self.valid_certificate(certificate, message.view) for certificate in message.prepared):
+        stable = self.sequence_number_proven_by(message.checkpoint)
+
+        if stable is None:
+            return False
+
+        if not all(self.valid_certificate(certificate, message.view, stable) for certificate in message.prepared):
             return False
 
         numbers = [certificate.pre_prepare.message.sequence_number for certificate in message.prepared]
@@ -216,6 +236,7 @@ class Replica:
         return self.try_to_send_new_view(message.view)
 
     def requests_to_propose_again(self, view_changes) -> list:
+        stable = stable_number(self.latest_checkpoint(view_changes))
         latest = {}
 
         for signed in view_changes:
@@ -226,7 +247,16 @@ class Replica:
                 if known is None or accepted.view > known.view:
                     latest[accepted.sequence_number] = accepted
 
-        return [(number, latest[number].request if number in latest else NULL_REQUEST) for number in range(1, max(latest, default=0) + 1)]
+        return [(number, latest[number].request if number in latest else NULL_REQUEST) for number in range(stable + 1, max(latest, default=stable) + 1)]
+
+    def latest_checkpoint(self, view_changes) -> tuple:
+        return max((signed.message.checkpoint for signed in view_changes), key=stable_number)
+
+    def adopt_checkpoint(self, view_changes):
+        proof = self.latest_checkpoint(view_changes)
+
+        if stable_number(proof) > self.low_watermark:
+            self.make_stable(proof)
 
     def try_to_send_new_view(self, view) -> list:
         if self.primary_of(view) != self.replica_id:
@@ -245,9 +275,11 @@ class Replica:
             self.signer.sign(PrePrepare(self.replica_id, view, number, digest(request), request))
             for number, request in self.requests_to_propose_again(view_changes)
         )
+
         messages = [self.signer.sign(NewView(self.replica_id, view, view_changes, pre_prepares))]
+        self.adopt_checkpoint(view_changes)
         self.in_view_change = False
-        self.sequence_number = len(pre_prepares)
+        self.sequence_number = self.low_watermark + len(pre_prepares)
 
         for signed in pre_prepares:
             self.pre_prepares[signed.message.sequence_number] = signed
@@ -288,20 +320,96 @@ class Replica:
         if self.view < message.view:
             self.enter_view(message.view)
 
+        self.adopt_checkpoint(message.view_changes)
         self.in_view_change = False
         messages = []
 
         for pre_prepare in message.pre_prepares:
-            messages += self.accept_pre_prepare(pre_prepare)
+            if pre_prepare.message.sequence_number > self.low_watermark:
+                messages += self.accept_pre_prepare(pre_prepare)
 
         return messages
-    
+
+    @property
+    def high_watermark(self):
+        return self.low_watermark + self.log_size
+
+    def take_checkpoint(self, sequence_number, state_digest) -> list:
+        if sequence_number > self.commit_index:
+            raise ValueError("A checkpoint covers only what was committed")
+
+        if sequence_number <= self.low_watermark:
+            return []
+
+        checkpoint = self.signer.sign(Checkpoint(self.replica_id, sequence_number, state_digest))
+        self.keep_checkpoint(checkpoint)
+
+        return [checkpoint]
+
+    def handle_checkpoint(self, signed) -> list:
+        self.keep_checkpoint(signed)
+
+        return []
+
+    def keep_checkpoint(self, signed):
+        message = signed.message
+        latest = self.checkpoints.get(message.sender)
+
+        if message.sequence_number <= self.low_watermark:
+            return
+
+        if latest is not None and latest.message.sequence_number >= message.sequence_number:
+            return
+
+        self.checkpoints[message.sender] = signed
+        matching = tuple(
+            other
+            for _, other in sorted(self.checkpoints.items())
+            if (other.message.sequence_number, other.message.digest) == (message.sequence_number, message.digest)
+        )
+
+        if len(matching) >= self.quorum:
+            self.make_stable(matching)
+
+    def sequence_number_proven_by(self, proof):
+        if not proof:
+            return 0
+
+        senders = set()
+
+        for signed in proof:
+            if not self.verifier.verify(signed) or not isinstance(signed.message, Checkpoint):
+                return None
+
+            if (signed.message.sequence_number, signed.message.digest) != (proof[0].message.sequence_number, proof[0].message.digest):
+                return None
+
+            senders.add(signed.message.sender)
+
+        if len(senders) < self.quorum or stable_number(proof) < 1:
+            return None
+
+        return stable_number(proof)
+
+    def make_stable(self, proof):
+        stable = stable_number(proof)
+        self.low_watermark = stable
+        self.stable_checkpoint = proof
+        self.sequence_number = max(self.sequence_number, stable)
+
+        for kept in (self.pre_prepares, self.prepares, self.commits, self.prepared_certificates, self.committed):
+            for sequence_number in [number for number in kept if number <= stable]:
+                del kept[sequence_number]
+
+        self.advance_commit_index()
+
     HANDLERS = {
         PrePrepare: handle_pre_prepare,
         Prepare: handle_prepare,
         Commit: handle_commit,
         ViewChange: handle_view_change,
         NewView: handle_new_view,
+        Checkpoint: handle_checkpoint,
     }
 
     def handle(self, signed) -> list:
