@@ -41,8 +41,7 @@ def test_lying_backups_cannot_stop_or_split_the_honest_replicas(ids, liars):
 @pytest.mark.parametrize("ids, size", [(FOUR, 2), (SEVEN, 3)])
 def test_too_few_honest_replicas_commit_nothing(ids, size):
     for seed in range(10):
-        cluster = PbftCluster(ids, seed, liars=ids[size:])
-        cluster.lie = lambda liar, sequence_number: None
+        cluster = PbftCluster(ids, seed, liars=ids[size:], liars_lie=False)
         proposed(cluster)
         assert set(cluster.commit_indexes().values()) == {0}, f"seed {seed}"
 
@@ -82,8 +81,7 @@ def test_a_lying_primary_with_lying_helpers_cannot_split_the_honest_replicas(ids
 
 def test_the_larger_side_of_a_lying_primary_can_commit_and_the_smaller_side_cannot():
     for seed in SEEDS:
-        cluster = PbftCluster(FOUR, seed, liars=("a",))
-        cluster.lie = lambda liar, sequence_number: None
+        cluster = PbftCluster(FOUR, seed, liars=("a",), liars_lie=False)
         cluster.equivocate(1, {"b": request(1), "c": request(101), "d": request(101)})
         cluster.run()
         assert cluster.commit_indexes()["b"] == 0, f"seed {seed}"
@@ -94,8 +92,7 @@ def test_the_larger_side_of_a_lying_primary_can_commit_and_the_smaller_side_cann
 def test_a_cluster_with_one_liar_too_many_can_be_split():
     split = 0
     for seed in SEEDS:
-        cluster = PbftCluster(FOUR, seed, liars=("a", "d"))
-        cluster.lie = lambda liar, sequence_number: None
+        cluster = PbftCluster(FOUR, seed, liars=("a", "d"), liars_lie=False)
         cluster.equivocate(1, {"b": request(1), "c": request(101)})
         for receiver, proposed_request in (("b", request(1)), ("c", request(101))):
             cluster.send(receiver, cluster.sign(Prepare("d", 0, 1, digest(proposed_request))))

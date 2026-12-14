@@ -1,8 +1,8 @@
-"""A simulated PBFT cluster: messages arrive in any order and more than once, and some replicas lie."""
+"""A simulated PBFT cluster: messages arrive late, in any order and more than once, and some replicas lie."""
 
 import random
 
-from graft.pbft.messages import Commit, PrePrepare, Prepare, Request
+from graft.pbft.messages import NULL_REQUEST, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.pbft.replica import Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
@@ -15,10 +15,11 @@ def request(number):
 
 
 class PbftCluster:
-    def __init__(self, replica_ids, seed, liars=()):
+    def __init__(self, replica_ids, seed, liars=(), liars_lie=True):
         self.rng = random.Random(seed)
         self.ids = sorted(replica_ids)
         self.liars = set(liars)
+        self.liars_lie = liars_lie
         self.keys = {replica_id: generate_private_key() for replica_id in self.ids}
         public_keys = {replica_id: public_key_of(key) for replica_id, key in self.keys.items()}
         self.honest = {
@@ -27,14 +28,24 @@ class PbftCluster:
         self.in_flight = []
         self.lies_told = set()
         self.requests_seen = {}
+        self.view_changes_seen = {}
+        self.decided = {}
+        self.checked = {}
         self.steps = 0
+
+    def primary_of(self, view):
+        return self.ids[view % len(self.ids)]
 
     @property
     def primary(self):
-        return self.ids[0]
+        leading = [replica for replica in self.honest.values() if replica.primary == replica.replica_id and not replica.in_view_change]
+        return max(leading, key=lambda replica: replica.view).replica_id if leading else self.primary_of(0)
 
     def sign(self, message):
         return Signer(message.sender, self.keys[message.sender]).sign(message)
+
+    def forge(self, message, liar):
+        return Signer(message.sender, self.keys[liar]).sign(message)
 
     def send(self, receiver, signed):
         if receiver in self.honest:
@@ -47,67 +58,153 @@ class PbftCluster:
                     self.send(receiver, signed)
 
     def propose(self, proposed):
-        self.multicast(self.primary, self.honest[self.primary].propose(proposed))
+        primary = self.primary
+        self.multicast(primary, self.honest[primary].propose(proposed))
 
-    def equivocate(self, sequence_number, request_for):
-        liar = self.primary
+    def crash(self, replica_id):
+        del self.honest[replica_id]
+        self.in_flight = [(receiver, signed) for receiver, signed in self.in_flight if receiver != replica_id]
+
+    def start_view_change(self, replica_ids=None):
+        for replica_id in sorted(self.honest) if replica_ids is None else replica_ids:
+            self.multicast(replica_id, self.honest[replica_id].start_view_change())
+
+    def equivocate(self, sequence_number, request_for, view=0):
+        liar = self.primary_of(view)
         for receiver, proposed in request_for.items():
             proposed_digest = digest(proposed)
             self.requests_seen.setdefault(sequence_number, {})[proposed_digest] = proposed
-            self.send(receiver, self.sign(PrePrepare(liar, 0, sequence_number, proposed_digest, proposed)))
-            self.send(receiver, self.sign(Prepare(liar, 0, sequence_number, proposed_digest)))
-            self.send(receiver, self.sign(Commit(liar, 0, sequence_number, proposed_digest)))
+            self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, proposed_digest, proposed)))
+            self.send(receiver, self.sign(Prepare(liar, view, sequence_number, proposed_digest)))
+            self.send(receiver, self.sign(Commit(liar, view, sequence_number, proposed_digest)))
 
-    def lie(self, liar, sequence_number):
-        if (liar, sequence_number) in self.lies_told:
-            return
-        self.lies_told.add((liar, sequence_number))
+    def lie_about_a_request(self, liar, view, sequence_number):
         seen = self.requests_seen.get(sequence_number, {})
         choices = sorted(seen) + [digest(request(-sequence_number))]
         for receiver in self.honest:
             for kind in (Prepare, Commit):
                 if self.rng.random() < 0.8:
-                    self.send(receiver, self.sign(kind(liar, 0, sequence_number, self.rng.choice(choices))))
+                    self.send(receiver, self.sign(kind(liar, view, sequence_number, self.rng.choice(choices))))
                 victim = self.rng.choice(sorted(self.honest))
-                forged = kind(victim, 0, sequence_number, self.rng.choice(choices))
-                self.send(receiver, Signer(victim, self.keys[liar]).sign(forged))
-            if liar == self.primary and seen:
+                self.send(receiver, self.forge(kind(victim, view, sequence_number, self.rng.choice(choices)), liar))
+            if liar == self.primary_of(view) and seen:
                 again = seen[self.rng.choice(sorted(seen))]
-                self.send(receiver, self.sign(PrePrepare(liar, 0, sequence_number, digest(again), again)))
+                self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(again), again)))
+
+    def lie_about_a_view_change(self, liar, view):
+        made_up = request(-view)
+        old_primary = self.primary_of(view - 1)
+        fake_pre_prepare = self.forge(PrePrepare(old_primary, view - 1, 1, digest(made_up), made_up), liar)
+        if old_primary in self.liars:
+            fake_pre_prepare = self.sign(fake_pre_prepare.message)
+        fake_prepares = tuple(
+            self.forge(Prepare(victim, view - 1, 1, digest(made_up)), liar) for victim in self.ids if victim != old_primary
+        )
+        own_prepare = self.sign(Prepare(liar, view - 1, 1, digest(made_up)))
+        fakes = [
+            PreparedCertificate(fake_pre_prepare, fake_prepares),
+            PreparedCertificate(fake_pre_prepare, (own_prepare,)),
+            PreparedCertificate(fake_pre_prepare, (own_prepare, own_prepare, own_prepare)),
+        ]
+        victim = self.rng.choice(sorted(self.honest))
+        for receiver in self.honest:
+            choice = self.rng.randrange(5)
+            if choice < 3:
+                self.send(receiver, self.sign(ViewChange(liar, view, (fakes[choice],))))
+            elif choice == 3:
+                self.send(receiver, self.sign(ViewChange(liar, view, ())))
+            self.send(receiver, self.forge(ViewChange(victim, view, ()), liar))
+        if liar == self.primary_of(view):
+            self.announce_false_views(liar, view, made_up)
+
+    def announce_false_views(self, liar, view, made_up):
+        seen = tuple(signed for _, signed in sorted(self.view_changes_seen.get(view, {}).items()))
+        own = self.sign(ViewChange(liar, view, ()))
+        wrong = self.sign(PrePrepare(liar, view, 1, digest(made_up), made_up))
+        null = self.sign(PrePrepare(liar, view, 1, digest(NULL_REQUEST), NULL_REQUEST))
+        for receiver in self.honest:
+            for view_changes in ((own,), seen, seen + (own,)):
+                for pre_prepares in ((wrong,), (null,), ()):
+                    if view_changes == seen + (own,) and pre_prepares == () and not self.anything_prepared(seen):
+                        continue
+                    self.send(receiver, self.sign(NewView(liar, view, view_changes, pre_prepares)))
+
+    def anything_prepared(self, view_changes):
+        return any(signed.message.prepared for signed in view_changes)
+
+    def lie(self, liar, signed):
+        message = signed.message
+        if isinstance(message, (PrePrepare, Prepare, Commit)):
+            told = (liar, "request", message.view, message.sequence_number)
+            if told not in self.lies_told:
+                self.lies_told.add(told)
+                self.lie_about_a_request(liar, message.view, message.sequence_number)
+        if isinstance(message, (ViewChange, NewView)):
+            told = (liar, "view", message.view, len(self.view_changes_seen.get(message.view, {})))
+            if told not in self.lies_told:
+                self.lies_told.add(told)
+                self.lie_about_a_view_change(liar, message.view)
+
+    def must_wait(self, receiver, signed):
+        replica = self.honest[receiver]
+        message = signed.message
+        if isinstance(message, (ViewChange, NewView)):
+            return False
+        if message.view > replica.view:
+            return True
+        return message.view == replica.view and replica.in_view_change and isinstance(message, PrePrepare)
 
     def deliver_one(self):
-        position = self.rng.randrange(len(self.in_flight))
+        ready = [position for position, (receiver, signed) in enumerate(self.in_flight) if not self.must_wait(receiver, signed)]
+        if not ready:
+            return False
+        position = self.rng.choice(ready)
         receiver, signed = self.in_flight[position]
         if self.rng.random() >= DUPLICATE_RATE:
             self.in_flight.pop(position)
-        sequence_number = signed.message.sequence_number
-        if isinstance(signed.message, PrePrepare):
-            self.requests_seen.setdefault(sequence_number, {})[signed.message.digest] = signed.message.request
+        message = signed.message
+        if isinstance(message, PrePrepare):
+            self.requests_seen.setdefault(message.sequence_number, {})[message.digest] = message.request
+        if isinstance(message, ViewChange) and message.sender in self.honest:
+            self.view_changes_seen.setdefault(message.view, {})[message.sender] = signed
         self.multicast(receiver, self.honest[receiver].handle(signed))
-        for liar in sorted(self.liars):
-            self.lie(liar, sequence_number)
-        return sequence_number
+        if self.liars_lie:
+            for liar in sorted(self.liars):
+                self.lie(liar, signed)
+        self.check_safety(getattr(message, "sequence_number", None))
+        return True
 
-    def run(self):
-        while self.in_flight:
+    def run(self, steps=None):
+        taken = 0
+        while self.in_flight and taken != steps:
             self.steps += 1
+            taken += 1
             assert self.steps < MAX_STEPS, "the cluster never went quiet"
-            self.check_safety(self.deliver_one())
-        for sequence_number in self.requests_seen:
-            self.check_safety(sequence_number)
+            if not self.deliver_one():
+                break
+        self.check_safety(None)
 
     def check_safety(self, sequence_number):
-        prepared = {}
-        committed = {}
+        numbers = sorted(self.requests_seen) if sequence_number is None else [sequence_number]
+        for number in numbers:
+            prepared = {}
+            for replica_id, replica in self.honest.items():
+                if replica.prepared(number):
+                    prepared.setdefault(replica.view, {})[replica_id] = replica.request_at(number)
+            for view, requests in prepared.items():
+                different = [each for each in requests.values() if each != next(iter(requests.values()))]
+                assert not different, f"two requests prepared at {number} in view {view}: {requests}"
         for replica_id, replica in self.honest.items():
-            if replica.prepared(sequence_number):
-                prepared[replica_id] = replica.request_at(sequence_number)
-            if replica.commit_index >= sequence_number:
-                assert replica.committed_local(sequence_number), f"{replica_id} skipped {sequence_number}"
-                committed[replica_id] = replica.request_at(sequence_number)
-        for name, requests in (("prepared", prepared), ("committed", committed)):
-            different = [each for each in requests.values() if each != next(iter(requests.values()))]
-            assert not different, f"two requests {name} at {sequence_number}: {requests}"
+            first = 1 if sequence_number is None else self.checked.get(replica_id, 0) + 1
+            self.checked[replica_id] = replica.commit_index
+            for number in range(first, replica.commit_index + 1):
+                assert replica.committed_local(number), f"{replica_id} skipped {number}"
+                committed = replica.request_at(number)
+                decided = self.decided.setdefault(number, committed)
+                assert committed == decided, f"two requests committed at {number}: {replica_id} has {committed}, decided was {decided}"
+
+    def views(self):
+        return {replica_id: replica.view for replica_id, replica in self.honest.items()}
 
     def commit_indexes(self):
         return {replica_id: replica.commit_index for replica_id, replica in self.honest.items()}

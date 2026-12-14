@@ -8,9 +8,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
-from graft.pbft.messages import Commit, PrePrepare, Prepare
+from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView
 
-MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit)
+MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView)
 
 @dataclass(frozen=True)
 class SignedMessage:
@@ -38,7 +38,7 @@ def public_key_of(private_key) -> bytes:
     return private_key_from_bytes(private_key).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 def json_bytes(data) -> bytes:
-    return json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=bytes.hex).encode()
 
 
 def bytes_to_sign(message) -> bytes:
