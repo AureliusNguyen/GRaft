@@ -3,12 +3,14 @@ from graft.signing import Signer, Verifier, digest, public_key_of
 
 
 LOG_SIZE = 200
+VIEW_CHANGE_TIMEOUT = 50
+RESEND_INTERVAL = 5
 
 def stable_number(proof) -> int:
     return proof[0].message.sequence_number if proof else 0
 
 class Replica:
-    def __init__(self, replica_id, private_key, public_keys, log_size=LOG_SIZE):
+    def __init__(self, replica_id, private_key, public_keys, log_size=LOG_SIZE, view_change_timeout=VIEW_CHANGE_TIMEOUT, resend_interval=RESEND_INTERVAL):
         if public_keys.get(replica_id) != public_key_of(private_key):
             raise ValueError("The private key does not belong to this replica")
 
@@ -32,6 +34,13 @@ class Replica:
         self.low_watermark = 0
         self.stable_checkpoint = ()
         self.checkpoints = {}
+        self.view_change_timeout = view_change_timeout
+        self.resend_interval = resend_interval
+        self.timeout = view_change_timeout
+        self.ticks_remaining = view_change_timeout
+        self.resend_ticks_remaining = resend_interval
+        self.waiting_for = set()
+        self.sent_new_view = None
 
     def primary_of(self, view):
         return self.replicas[view % len(self.replicas)]
@@ -40,6 +49,85 @@ class Replica:
     def primary(self):
         return self.primary_of(self.view)
 
+    def handle_request(self, request) -> list:
+        request_digest = digest(request)
+        self.waiting_for.add(request_digest)
+
+        if any(signed.message.digest == request_digest for signed in self.pre_prepares.values()):
+            return []
+
+        return self.propose(request)
+
+    def timer_running(self) -> bool:
+        if not self.in_view_change:
+            return bool(self.waiting_for)
+
+        others = sum(1 for signed in self.view_changes.values() if signed.message.view >= self.view)
+
+        return others >= self.quorum - 1
+
+    def restart_timer(self):
+        self.ticks_remaining = self.timeout
+
+    def tick(self) -> list:
+        if not self.timer_running():
+            self.restart_timer()
+        else:
+            self.ticks_remaining -= 1
+
+            if self.ticks_remaining <= 0:
+                return self.start_view_change()
+
+        self.resend_ticks_remaining -= 1
+
+        if self.resend_ticks_remaining > 0:
+            return []
+
+        self.resend_ticks_remaining = self.resend_interval
+
+        return self.messages_to_resend()
+
+
+    def restart_timer(self):
+        self.ticks_remaining = self.timeout
+
+    def tick(self) -> list:
+        if not self.timer_running():
+            self.restart_timer()
+        else:
+            self.ticks_remaining -= 1
+
+            if self.ticks_remaining <= 0:
+                return self.start_view_change()
+
+        self.resend_ticks_remaining -= 1
+
+        if self.resend_ticks_remaining > 0:
+            return []
+
+        self.resend_ticks_remaining = self.resend_interval
+
+        return self.messages_to_resend()
+
+    def messages_to_resend(self) -> list:
+        messages = [self.checkpoints[self.replica_id]] if self.replica_id in self.checkpoints else []
+
+        if self.in_view_change:
+            return messages + [self.own_view_change()]
+
+        if self.sent_new_view is not None:
+            messages.append(self.sent_new_view)
+
+        for sequence_number in sorted(self.pre_prepares):
+            if self.primary == self.replica_id:
+                messages.append(self.pre_prepares[sequence_number])
+
+            for sent in (self.prepares, self.commits):
+                if self.replica_id in sent.get(sequence_number, {}):
+                    messages.append(sent[sequence_number][self.replica_id])
+
+        return messages
+    
     def propose(self, request) -> list:
         if self.primary != self.replica_id or self.in_view_change:
             return []
@@ -148,6 +236,15 @@ class Replica:
     def advance_commit_index(self):
         while self.committed_local(self.commit_index + 1):
             self.commit_index += 1
+            self.stop_waiting_for(self.committed.get(self.commit_index))
+
+    def stop_waiting_for(self, request):
+        if request is None or digest(request) not in self.waiting_for:
+            return
+
+        self.waiting_for.discard(digest(request))
+        self.timeout = self.view_change_timeout
+        self.restart_timer()
 
     def is_ahead(self, view) -> bool:
         return view > self.view or (view == self.view and self.in_view_change)
@@ -155,12 +252,15 @@ class Replica:
     def enter_view(self, view):
         self.view = view
         self.in_view_change = True
+        self.sent_new_view = None
         self.pre_prepares = {}
         self.prepares = {}
         self.commits = {}
 
-    def start_view_change(self) -> list:
-        self.enter_view(self.view + 1)
+    def start_view_change(self, view=None) -> list:
+        self.enter_view(self.view + 1 if view is None else view)
+        self.timeout *= 2
+        self.restart_timer()
 
         return [self.own_view_change()] + self.try_to_send_new_view(self.view)
 
@@ -233,7 +333,15 @@ class Replica:
 
         self.view_changes[message.sender] = signed
 
-        return self.try_to_send_new_view(message.view)
+        return self.try_to_send_new_view(message.view) + self.join_view_change()
+    
+    def join_view_change(self) -> list:
+        higher = sorted((signed.message.view for signed in self.view_changes.values() if signed.message.view > self.view), reverse=True)
+
+        if len(higher) <= self.f:
+            return []
+
+        return self.start_view_change(higher[self.f])
 
     def requests_to_propose_again(self, view_changes) -> list:
         stable = stable_number(self.latest_checkpoint(view_changes))
@@ -276,9 +384,11 @@ class Replica:
             for number, request in self.requests_to_propose_again(view_changes)
         )
 
-        messages = [self.signer.sign(NewView(self.replica_id, view, view_changes, pre_prepares))]
+        self.sent_new_view = self.signer.sign(NewView(self.replica_id, view, view_changes, pre_prepares))
+        messages = [self.sent_new_view]
         self.adopt_checkpoint(view_changes)
         self.in_view_change = False
+        self.restart_timer()
         self.sequence_number = self.low_watermark + len(pre_prepares)
 
         for signed in pre_prepares:
@@ -322,6 +432,7 @@ class Replica:
 
         self.adopt_checkpoint(message.view_changes)
         self.in_view_change = False
+        self.restart_timer()
         messages = []
 
         for pre_prepare in message.pre_prepares:
@@ -393,6 +504,10 @@ class Replica:
 
     def make_stable(self, proof):
         stable = stable_number(proof)
+        
+        if stable > self.commit_index:
+            self.waiting_for.clear()
+        
         self.low_watermark = stable
         self.stable_checkpoint = proof
         self.sequence_number = max(self.sequence_number, stable)

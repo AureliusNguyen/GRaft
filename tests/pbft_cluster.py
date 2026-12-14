@@ -1,4 +1,4 @@
-"""A simulated PBFT cluster: messages arrive late, in any order and more than once, and some replicas lie."""
+"""A simulated PBFT cluster: messages arrive late, in any order and more than once, some are lost, and some replicas lie."""
 
 import hashlib
 import random
@@ -8,6 +8,8 @@ from graft.pbft.replica import LOG_SIZE, Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
 DUPLICATE_RATE = 0.1
+DELIVERY_RATE = 0.5
+CLIENT_RETRY_INTERVAL = 8
 MAX_STEPS = 200_000
 
 
@@ -20,7 +22,7 @@ def state_digest(requests):
 
 
 class PbftCluster:
-    def __init__(self, replica_ids, seed, liars=(), liars_lie=True, log_size=LOG_SIZE, checkpoint_interval=None):
+    def __init__(self, replica_ids, seed, liars=(), liars_lie=True, log_size=LOG_SIZE, checkpoint_interval=None, drop_rate=0.0, timers=None):
         self.rng = random.Random(seed)
         self.ids = sorted(replica_ids)
         self.liars = set(liars)
@@ -28,7 +30,7 @@ class PbftCluster:
         self.keys = {replica_id: generate_private_key() for replica_id in self.ids}
         public_keys = {replica_id: public_key_of(key) for replica_id, key in self.keys.items()}
         self.honest = {
-            replica_id: Replica(replica_id, self.keys[replica_id], public_keys, log_size=log_size)
+            replica_id: Replica(replica_id, self.keys[replica_id], public_keys, log_size=log_size, **(timers or {}))
             for replica_id in self.ids
             if replica_id not in self.liars
         }
@@ -42,6 +44,10 @@ class PbftCluster:
         self.view_changes_seen = {}
         self.decided = {}
         self.steps = 0
+        self.drop_rate = drop_rate
+        self.keeps_time = timers is not None
+        self.outstanding = []
+        self.ticks = 0
 
     def primary_of(self, view):
         return self.ids[view % len(self.ids)]
@@ -62,6 +68,8 @@ class PbftCluster:
             self.in_flight.append((receiver, signed))
 
     def multicast(self, sender, messages):
+        if self.keeps_time and sender in self.isolated:
+            return
         for signed in messages:
             for receiver in self.ids:
                 if receiver != sender:
@@ -208,6 +216,10 @@ class PbftCluster:
         receiver, signed = self.in_flight[position]
         if self.rng.random() >= DUPLICATE_RATE:
             self.in_flight.pop(position)
+        self.deliver(receiver, signed)
+        return True
+
+    def deliver(self, receiver, signed):
         message = signed.message
         if isinstance(message, PrePrepare):
             self.requests_seen.setdefault(message.sequence_number, {})[message.digest] = message.request
@@ -219,7 +231,40 @@ class PbftCluster:
                 self.lie(liar, signed)
         self.observe()
         self.check_safety(getattr(message, "sequence_number", None))
-        return True
+
+    def submit(self, requests):
+        self.outstanding += list(requests)
+
+    def ask_again(self):
+        done = {digest(each) for each in self.decided.values()}
+        self.outstanding = [each for each in self.outstanding if digest(each) not in done]
+        for replica_id in sorted(self.honest):
+            for each in self.outstanding:
+                if replica_id not in self.isolated and self.rng.random() >= self.drop_rate:
+                    self.multicast(replica_id, self.honest[replica_id].handle_request(each))
+
+    def pass_time(self, ticks):
+        for _ in range(ticks):
+            if self.ticks % CLIENT_RETRY_INTERVAL == 0:
+                self.ask_again()
+            self.ticks += 1
+            for replica_id in sorted(self.honest):
+                self.multicast(replica_id, self.honest[replica_id].tick())
+            waiting, self.in_flight = self.in_flight, []
+            self.rng.shuffle(waiting)
+            for receiver, signed in waiting:
+                if receiver not in self.honest or receiver in self.isolated or self.rng.random() < self.drop_rate:
+                    continue
+                if self.rng.random() < DELIVERY_RATE:
+                    self.deliver(receiver, signed)
+                else:
+                    self.in_flight.append((receiver, signed))
+            self.observe()
+
+    def pass_time_until(self, done, limit):
+        while not done() and self.ticks < limit:
+            self.pass_time(1)
+        return done()
 
     def observe(self):
         for replica_id, replica in self.honest.items():

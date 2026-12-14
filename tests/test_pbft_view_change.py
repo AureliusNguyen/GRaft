@@ -306,18 +306,20 @@ def test_the_same_view_change_twice_counts_once():
 
 def test_seven_replicas_need_five_view_changes_counting_the_primarys_own():
     primary = replica("b", size=7)
-    for sender in ("c", "d", "e"):
+    for sender in ("c", "d"):
         assert primary.handle(view_change(sender)) == []
+    assert primary.handle(view_change("e")) == [view_change("b")]
     announced = the_new_view(primary.handle(view_change("g")))
     assert senders_of(announced.view_changes) == ["b", "c", "d", "e", "g"]
 
 
 def test_a_replica_that_is_not_the_next_primary_does_not_announce_the_view():
     backup = replica("c")
-    for sender in ("a", "b", "d"):
-        assert backup.handle(view_change(sender)) == []
-    assert backup.view == 0
-    assert backup.in_view_change is False
+    assert backup.handle(view_change("a")) == []
+    assert backup.handle(view_change("b")) == [view_change("c")]
+    assert backup.handle(view_change("d")) == []
+    assert backup.view == 1
+    assert backup.in_view_change is True
 
 
 def test_the_primary_of_a_later_view_can_announce_it_straight_from_an_earlier_view():
@@ -332,8 +334,9 @@ def test_the_primary_of_a_later_view_can_announce_it_straight_from_an_earlier_vi
 def test_view_changes_for_different_views_do_not_add_up():
     primary = replica("c")
     assert primary.handle(view_change("a", view=2)) == []
-    assert primary.handle(view_change("b", view=6)) == []
-    assert primary.view == 0
+    assert primary.handle(view_change("b", view=6)) == [view_change("c", view=2)]
+    assert primary.view == 2
+    assert primary.in_view_change is True
     announced = the_new_view(primary.handle(view_change("a", view=6)))
     assert announced.view == 6
     assert senders_of(announced.view_changes) == ["a", "b", "c"]
@@ -343,7 +346,8 @@ def test_an_older_view_change_does_not_replace_a_newer_one_from_the_same_replica
     primary = replica("c")
     primary.handle(view_change("a", view=6))
     primary.handle(view_change("a", view=2))
-    assert primary.handle(view_change("b", view=2)) == []
+    assert primary.handle(view_change("b", view=2)) == [view_change("c", view=2)]
+    assert primary.in_view_change is True
     announced = the_new_view(primary.handle(view_change("b", view=6)))
     assert announced.view == 6
 
