@@ -91,12 +91,17 @@ message Request {
     string client = 3;
 }
 
+message SignedRequest {
+    Request message = 1;
+    bytes signature = 2;
+}
+
 message PrePrepare {
     string sender = 1;
     int64 view = 2;
     int64 sequence_number = 3;
     string digest = 4;
-    Request request = 5;
+    SignedRequest request = 5;
 }
 
 message Prepare {

@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from graft.pbft.messages import NULL_REQUEST
+from graft.pbft.replica import NULL_REQUEST
 from tests.pbft_cluster import PbftCluster, request
 
 SEEDS = range(25)
@@ -21,7 +21,7 @@ def assert_honest_replicas_agree(cluster, seed, ending_with=AFTER):
         assert log == first, f"seed {seed}, replica {replica_id}"
     assert first[len(first) - len(ending_with) :] == ending_with, f"seed {seed}"
     real = [each for each in first if each != NULL_REQUEST]
-    assert len(real) == len({each.timestamp for each in real}), f"seed {seed}: a request was committed twice"
+    assert len(real) == len({each.message.timestamp for each in real}), f"seed {seed}: a request was committed twice"
     return first
 
 
@@ -60,7 +60,7 @@ def test_the_cluster_survives_a_primary_that_crashes_in_the_middle_of_its_work(i
         log = assert_honest_replicas_agree(cluster, seed)
         for sequence_number, decided in decided_before.items():
             assert log[sequence_number - 1] == decided, f"seed {seed}"
-        assert {each.timestamp for each in log if each != NULL_REQUEST} <= {each.timestamp for each in BEFORE + AFTER}, f"seed {seed}"
+        assert {each.message.timestamp for each in log if each != NULL_REQUEST} <= {each.message.timestamp for each in BEFORE + AFTER}, f"seed {seed}"
 
 
 def test_a_request_committed_by_one_replica_before_the_crash_is_committed_by_all_after_it():

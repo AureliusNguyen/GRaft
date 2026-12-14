@@ -9,7 +9,7 @@ from graft.messages import RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.http_json.serde import deserialize, serialize
-from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign
+from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
 
 JUNK = [None, True, 0, -1, 2**70, 1.5, "", "x", "00", [], {}, [[]], [0], {"message": 0}, {"x": {}}]
 
@@ -78,10 +78,13 @@ def test_a_serialized_prepare_shows_its_kind_its_message_and_its_signature_in_he
     }
 
 
-def test_a_serialized_pre_prepare_carries_its_request_inside():
+def test_a_serialized_pre_prepare_carries_the_signed_request_inside():
     data = as_data(pre_prepare())
     assert data["type"] == "PrePrepare"
-    assert data["message"]["request"] == {"operation": REQUEST.operation, "timestamp": 7, "client": "c1"}
+    assert data["message"]["request"] == {
+        "message": {"operation": REQUEST.message.operation, "timestamp": 7, "client": "c1"},
+        "signature": REQUEST.signature.hex(),
+    }
 
 
 def test_the_messages_inside_a_view_change_keep_their_own_signatures():
@@ -100,7 +103,8 @@ def test_everything_inside_a_new_view_comes_back_as_tuples_of_signed_messages():
     assert type(first.message.prepared) is tuple and type(first.message.checkpoint) is tuple
     found = first.message.prepared[0]
     assert type(found) is PreparedCertificate and type(found.prepares) is tuple
-    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is Request
+    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is SignedMessage
+    assert type(found.pre_prepare.message.request.message) is Request
     assert type(found.prepares[0].message) is Prepare
     assert type(first.message.checkpoint[0].message) is Checkpoint
     assert type(back.pre_prepares[0].message) is PrePrepare
@@ -126,30 +130,30 @@ def test_a_replica_prepares_and_commits_with_messages_that_came_over_the_wire():
 
 @pytest.mark.parametrize("operation", [None, 0, 1.5, "text", True, [], [1, [2, [3]]], {"a": {"b": [None]}}])
 def test_an_operation_can_be_any_json_value(operation):
-    signed = pre_prepare(Request(operation=operation, timestamp=1, client="c"))
+    signed = pre_prepare(signed_request(operation))
     back = deserialize(serialize(signed))
     assert back == signed
-    assert type(back.message.request.operation) is type(operation)
+    assert type(back.message.request.message.operation) is type(operation)
 
 
 def test_an_operation_keyed_by_numbers_arrives_keyed_by_text_with_the_same_digest_and_a_good_signature():
-    request = Request(operation={1: "one", 2: {3: "three"}}, timestamp=1, client="c")
+    request = signed_request({1: "one", 2: {3: "three"}})
     back = deserialize(serialize(pre_prepare(request)))
-    assert back.message.request.operation == {"1": "one", "2": {"3": "three"}}
+    assert back.message.request.message.operation == {"1": "one", "2": {"3": "three"}}
     assert digest(back.message.request) == back.message.digest == digest(request)
     assert Verifier(PUBLIC_KEYS).verify(back) is True
 
 
 def test_an_operation_may_be_nested_up_to_the_limit_of_the_client_port_and_no_deeper():
-    allowed = pre_prepare(Request(operation=nested(MAX_NESTING_DEPTH), timestamp=1, client="c"))
+    allowed = pre_prepare(signed_request(nested(MAX_NESTING_DEPTH)))
     assert deserialize(serialize(allowed)) == allowed
-    too_deep = pre_prepare(Request(operation=nested(MAX_NESTING_DEPTH + 1), timestamp=1, client="c"))
+    too_deep = pre_prepare(signed_request(nested(MAX_NESTING_DEPTH + 1)))
     with pytest.raises(ValueError):
         deserialize(serialize(too_deep))
 
 
 def test_an_operation_nested_too_deep_is_refused_wherever_it_hides():
-    deep = Request(operation=nested(MAX_NESTING_DEPTH + 1), timestamp=1, client="c")
+    deep = signed_request(nested(MAX_NESTING_DEPTH + 1))
     hidden = sign(ViewChange(sender="b", view=1, prepared=(certificate(deep, 5),), checkpoint=PROOF))
     with pytest.raises(ValueError):
         deserialize(serialize(hidden))
@@ -247,10 +251,69 @@ def test_text_that_is_not_text_is_refused(field, bad):
         deserialize(json.dumps(data))
 
 
-@pytest.mark.parametrize("bad", [None, 1, "x", [], [1], {"operation": None, "timestamp": "1", "client": "c"}, {"operation": None, "timestamp": 1, "client": 5}])
+def request_shaped(message, signature="00"):
+    return {"message": message, "signature": signature}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        1,
+        "x",
+        [],
+        [1],
+        {"operation": None, "timestamp": 1, "client": "c1"},
+        {"message": {"operation": None, "timestamp": 1, "client": "c1"}},
+        request_shaped({"operation": None, "timestamp": "1", "client": "c1"}),
+        request_shaped({"operation": None, "timestamp": 1, "client": 5}),
+        request_shaped({"operation": None, "timestamp": 1, "client": "c1"}, None),
+        request_shaped({"operation": None, "timestamp": 1, "client": "c1"}, "xyz"),
+        request_shaped({"operation": None, "timestamp": 1, "client": "c1", "extra": 1}),
+        {**request_shaped({"operation": None, "timestamp": 1, "client": "c1"}), "extra": 1},
+    ],
+)
 def test_a_request_of_the_wrong_shape_is_refused(bad):
     data = as_data(pre_prepare())
     data["message"]["request"] = bad
+    with pytest.raises(ValueError):
+        deserialize(json.dumps(data))
+
+
+def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_refuse():
+    data = as_data(pre_prepare())
+    data["message"]["request"]["signature"] = "00"
+    arrived = deserialize(json.dumps(data))
+    assert arrived.message.request == SignedMessage(REQUEST.message, b"\x00")
+    backup = replica("c")
+    assert backup.handle(arrived) == []
+    assert backup.pre_prepares == {}
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", "[1, NaN]", '{"a": [Infinity]}', '{"a": 1.5e400}'])
+def test_an_operation_with_a_number_that_is_not_a_real_number_is_refused(bad):
+    text = serialize(pre_prepare(signed_request("the operation")))
+    assert text.count('"the operation"') == 1
+    assert deserialize(text.replace('"the operation"', "[1.5, 1e300, -2.5e-300]")).message.request.message.operation == [1.5, 1e300, -2.5e-300]
+    with pytest.raises(ValueError):
+        deserialize(text.replace('"the operation"', bad))
+
+
+@pytest.mark.parametrize("field", ["view", "sequence_number"])
+def test_a_whole_number_must_fit_in_64_bits_as_it_must_in_protobuf(field):
+    data = as_data(prepare("c"))
+    for allowed in (2**63 - 1, -(2**63), 0):
+        data["message"][field] = allowed
+        assert getattr(deserialize(json.dumps(data)).message, field) == allowed
+    for bad in (2**63, -(2**63) - 1, 2**70, 10**40):
+        data["message"][field] = bad
+        with pytest.raises(ValueError):
+            deserialize(json.dumps(data))
+
+
+def test_a_timestamp_must_fit_in_64_bits_as_it_must_in_protobuf():
+    data = as_data(pre_prepare())
+    data["message"]["request"]["message"]["timestamp"] = 2**63
     with pytest.raises(ValueError):
         deserialize(json.dumps(data))
 

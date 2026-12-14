@@ -5,18 +5,19 @@ import dataclasses
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.pbft.replica import RESEND_INTERVAL, VIEW_CHANGE_TIMEOUT, Replica
 from graft.signing import SignedMessage, Signer, digest, generate_private_key, public_key_of
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS}
-REQUEST = Request(operation={"op": "set", "key": "x", "value": 1}, timestamp=1, client="c1")
-OTHER = Request(operation={"op": "set", "key": "x", "value": 2}, timestamp=2, client="c1")
-THIRD = Request(operation={"op": "delete", "key": "y"}, timestamp=3, client="c2")
+REQUEST = signed_request({"op": "set", "key": "x", "value": 1}, 1, "c1")
+OTHER = signed_request({"op": "set", "key": "x", "value": 2}, 2, "c1")
+THIRD = signed_request({"op": "delete", "key": "y"}, 3, "c2")
 STATE = "state so far"
 NEVER = 10_000
 
 
 def numbered(number):
-    return Request(operation={"op": "set", "key": "n", "value": number}, timestamp=100 + number, client="c3")
+    return signed_request({"op": "set", "key": "n", "value": number}, 100 + number, "c3")
 
 
 def public_keys(size=4):
@@ -24,7 +25,7 @@ def public_keys(size=4):
 
 
 def replica(replica_id, size=4, timeout=10, resend=NEVER, log_size=8):
-    return Replica(replica_id, KEYS[replica_id], public_keys(size), log_size=log_size, view_change_timeout=timeout, resend_interval=resend)
+    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS, log_size=log_size, view_change_timeout=timeout, resend_interval=resend)
 
 
 def resending(replica_id, size=4, log_size=8):
@@ -129,7 +130,7 @@ def waiting_for_the_new_view(replica_id="d"):
 
 def test_the_timers_have_defaults_and_a_message_is_sent_again_well_before_the_view_changes():
     assert 0 < RESEND_INTERVAL * 4 <= VIEW_CHANGE_TIMEOUT
-    backup = Replica("c", KEYS["c"], public_keys())
+    backup = Replica("c", KEYS["c"], public_keys(), CLIENT_PUBLIC_KEYS)
     backup.handle_request(REQUEST)
     assert ticks_until_a_view_change(backup) == VIEW_CHANGE_TIMEOUT
 
@@ -257,7 +258,7 @@ def test_a_request_the_primary_itself_commits_in_time_starts_no_view_change():
 def test_when_one_awaited_request_commits_the_wait_for_the_others_starts_again():
     backup = replica("c")
     backup.handle_request(REQUEST)
-    backup.handle_request(OTHER)
+    backup.handle_request(THIRD)
     pass_ticks(backup, 6)
     commit_on(backup, REQUEST, 1)
     assert ticks_until_a_view_change(backup) == 10
@@ -267,7 +268,7 @@ def test_a_committed_request_nobody_waited_for_does_not_start_the_wait_again():
     backup = replica("c")
     backup.handle_request(REQUEST)
     pass_ticks(backup, 6)
-    commit_on(backup, OTHER, 1)
+    commit_on(backup, THIRD, 1)
     assert ticks_until_a_view_change(backup) == 4
 
 

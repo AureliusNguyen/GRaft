@@ -1,4 +1,5 @@
 import json
+import math
 import threading
 from concurrent.futures import TimeoutError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,12 +32,23 @@ def depth_of(value):
         
     return deepest
 
+def finite_number(text):
+    number = float(text)
+
+    if not math.isfinite(number):
+        raise ValueError(f"{text} is too large to be a number")
+
+    return number
+
+def parse_json(text):
+    return json.loads(text, parse_constant=refuse_constant, parse_float=finite_number)
+
 def parse_value(body):
-    value = json.loads(body, parse_constant=refuse_constant)
-    
+    value = parse_json(body)
+
     if depth_of(value) > MAX_NESTING_DEPTH:
         raise ValueError("the value is nested too deep")
-    
+
     return value
 
 class ClientApi:

@@ -3,9 +3,10 @@
 import hashlib
 import random
 
-from graft.pbft.messages import NULL_REQUEST, Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import LOG_SIZE, Replica
-from graft.signing import Signer, digest, generate_private_key, public_key_of
+from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.replica import LOG_SIZE, NULL_REQUEST, Replica
+from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 DUPLICATE_RATE = 0.1
 DELIVERY_RATE = 0.5
@@ -14,7 +15,12 @@ MAX_STEPS = 200_000
 
 
 def request(number):
-    return Request(operation={"op": "set", "key": f"k{number % 5}", "value": number}, timestamp=number, client=f"c{number % 3}")
+    return signed_request({"op": "set", "key": f"k{number % 5}", "value": number}, number, f"c{number % 3}")
+
+
+def forged_request(number):
+    real = request(number)
+    return SignedMessage(real.message, request(number + 1).signature)
 
 
 def state_digest(requests):
@@ -22,7 +28,7 @@ def state_digest(requests):
 
 
 class PbftCluster:
-    def __init__(self, replica_ids, seed, liars=(), liars_lie=True, log_size=LOG_SIZE, checkpoint_interval=None, drop_rate=0.0, timers=None):
+    def __init__(self, replica_ids, seed, liars=(), liars_lie=True, log_size=LOG_SIZE, checkpoint_interval=None, drop_rate=0.0, timers=None, intruder=False):
         self.rng = random.Random(seed)
         self.ids = sorted(replica_ids)
         self.liars = set(liars)
@@ -30,7 +36,7 @@ class PbftCluster:
         self.keys = {replica_id: generate_private_key() for replica_id in self.ids}
         public_keys = {replica_id: public_key_of(key) for replica_id, key in self.keys.items()}
         self.honest = {
-            replica_id: Replica(replica_id, self.keys[replica_id], public_keys, log_size=log_size, **(timers or {}))
+            replica_id: Replica(replica_id, self.keys[replica_id], public_keys, CLIENT_PUBLIC_KEYS, log_size=log_size, **(timers or {}))
             for replica_id in self.ids
             if replica_id not in self.liars
         }
@@ -48,6 +54,8 @@ class PbftCluster:
         self.keeps_time = timers is not None
         self.outstanding = []
         self.ticks = 0
+        self.intruder = intruder
+        self.clients = Verifier(CLIENT_PUBLIC_KEYS)
 
     def primary_of(self, view):
         return self.ids[view % len(self.ids)]
@@ -127,6 +135,13 @@ class PbftCluster:
             if liar == self.primary_of(view) and seen:
                 again = seen[self.rng.choice(sorted(seen))]
                 self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(again), again)))
+                self.propose_a_forged_request(liar, receiver, view, sequence_number)
+
+    def propose_a_forged_request(self, liar, receiver, view, sequence_number):
+        forged = forged_request(self.rng.randrange(1_000, 2_000))
+        self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(forged), forged)))
+        for kind in (Prepare, Commit):
+            self.send(receiver, self.sign(kind(liar, view, sequence_number, digest(forged))))
 
     def lie_about_a_view_change(self, liar, view):
         made_up = request(-view)
@@ -238,8 +253,11 @@ class PbftCluster:
     def ask_again(self):
         done = {digest(each) for each in self.decided.values()}
         self.outstanding = [each for each in self.outstanding if digest(each) not in done]
+        oldest = {}
+        for each in self.outstanding:
+            oldest.setdefault(each.message.client, each)
         for replica_id in sorted(self.honest):
-            for each in self.outstanding:
+            for each in oldest.values():
                 if replica_id not in self.isolated and self.rng.random() >= self.drop_rate:
                     self.multicast(replica_id, self.honest[replica_id].handle_request(each))
 
@@ -248,6 +266,8 @@ class PbftCluster:
             if self.ticks % CLIENT_RETRY_INTERVAL == 0:
                 self.ask_again()
             self.ticks += 1
+            if self.intruder:
+                self.intrude()
             for replica_id in sorted(self.honest):
                 self.multicast(replica_id, self.honest[replica_id].tick())
             waiting, self.in_flight = self.in_flight, []
@@ -260,6 +280,15 @@ class PbftCluster:
                 else:
                     self.in_flight.append((receiver, signed))
             self.observe()
+
+    def intrude(self):
+        heard = [forged_request(self.rng.randrange(1_000, 2_000))]
+        if self.decided:
+            heard.append(self.decided[self.rng.choice(sorted(self.decided))])
+        for replica_id in sorted(self.honest):
+            if replica_id not in self.isolated:
+                for each in heard:
+                    self.multicast(replica_id, self.honest[replica_id].handle_request(each))
 
     def pass_time_until(self, done, limit):
         while not done() and self.ticks < limit:
@@ -277,6 +306,7 @@ class PbftCluster:
                 else:
                     assert number in self.decided, f"{replica_id} jumped over {number}, which no honest replica committed"
                     committed = self.decided[number]
+                assert committed == NULL_REQUEST or self.clients.verify(committed), f"{replica_id} committed a request no client signed at {number}"
                 decided = self.decided.setdefault(number, committed)
                 assert committed == decided, f"two requests committed at {number}: {replica_id} has {committed}, decided was {decided}"
                 log.append(committed)

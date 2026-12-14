@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from graft.pbft.messages import NULL_REQUEST
+from graft.pbft.replica import NULL_REQUEST
 from tests.pbft_cluster import PbftCluster, request
 
 SEEDS = range(8)
@@ -25,7 +25,7 @@ def assert_all_agree(cluster, seed):
     for log in logs:
         assert log == logs[0], f"seed {seed}"
     real = [each for each in logs[0] if each != NULL_REQUEST]
-    assert len(real) == len({each.timestamp for each in real}), f"seed {seed}: a request was committed twice"
+    assert len(real) == len({each.message.timestamp for each in real}), f"seed {seed}: a request was committed twice"
     return logs[0]
 
 

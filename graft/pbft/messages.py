@@ -59,5 +59,3 @@ class NewView:
     view_changes: tuple
     pre_prepares: tuple
 
-
-NULL_REQUEST = Request(operation=None, timestamp=0, client="")

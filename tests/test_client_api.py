@@ -395,7 +395,7 @@ def test_a_body_that_is_not_text_is_refused(leader, body):
 
 
 @pytest.mark.parametrize(
-    "body", ["NaN", "Infinity", "-Infinity", "[1, NaN]", '{"a": Infinity}', '{"a": [{"b": -Infinity}]}']
+    "body", ["NaN", "Infinity", "-Infinity", "[1, NaN]", '{"a": Infinity}', '{"a": [{"b": -Infinity}]}', "1e999", "[-1e999]", '{"a": 1.5e400}']
 )
 def test_a_number_that_is_not_a_real_number_is_refused(leader, body):
     status, answer, _ = leader.request("PUT", "/kv/x", body)

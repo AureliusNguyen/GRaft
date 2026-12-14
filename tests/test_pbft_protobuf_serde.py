@@ -7,12 +7,13 @@ import pytest
 from google.protobuf.message import DecodeError
 
 from graft.api import MAX_NESTING_DEPTH
-from graft.messages import RequestVote
+from graft.log import LogEntry
+from graft.messages import AppendEntries, InstallSnapshot, RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.grpc_protobuf import raft_pb2
 from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
-from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, SLOTS, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign
+from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, SLOTS, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
 
 
 def over_the_wire(signed):
@@ -54,8 +55,9 @@ def test_the_fields_can_be_read_from_the_envelope_directly():
     inner = to_envelope(signed).pre_prepare
     assert inner.signature == signed.signature
     assert (inner.message.sender, inner.message.view, inner.message.sequence_number, inner.message.digest) == ("a", 0, 1, digest(REQUEST))
-    assert json.loads(inner.message.request.operation) == REQUEST.operation
-    assert (inner.message.request.timestamp, inner.message.request.client) == (7, "c1")
+    request = inner.message.request
+    assert json.loads(request.message.operation) == REQUEST.message.operation
+    assert (request.message.timestamp, request.message.client, request.signature) == (7, "c1", REQUEST.signature)
 
 
 def test_the_messages_inside_a_view_change_keep_their_own_signatures():
@@ -73,7 +75,8 @@ def test_everything_inside_a_new_view_comes_back_as_tuples_of_signed_messages():
     assert type(first.message.prepared) is tuple and type(first.message.checkpoint) is tuple
     found = first.message.prepared[0]
     assert type(found) is PreparedCertificate and type(found.prepares) is tuple
-    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is Request
+    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is SignedMessage
+    assert type(found.pre_prepare.message.request.message) is Request
     assert type(found.prepares[0].message) is Prepare
     assert type(first.message.checkpoint[0].message) is Checkpoint
     assert type(back.pre_prepares[0].message) is PrePrepare
@@ -103,30 +106,30 @@ def test_a_replica_prepares_and_commits_with_messages_that_came_over_the_wire():
 
 @pytest.mark.parametrize("operation", [None, 0, 1.5, "text", True, [], [1, [2, [3]]], {"a": {"b": [None]}}])
 def test_an_operation_can_be_any_json_value(operation):
-    signed = pre_prepare(Request(operation=operation, timestamp=1, client="c"))
+    signed = pre_prepare(signed_request(operation))
     back = over_the_wire(signed)
     assert back == signed
-    assert type(back.message.request.operation) is type(operation)
+    assert type(back.message.request.message.operation) is type(operation)
 
 
 def test_an_operation_keyed_by_numbers_arrives_keyed_by_text_with_the_same_digest_and_a_good_signature():
-    request = Request(operation={1: "one", 2: {3: "three"}}, timestamp=1, client="c")
+    request = signed_request({1: "one", 2: {3: "three"}})
     back = over_the_wire(pre_prepare(request))
-    assert back.message.request.operation == {"1": "one", "2": {"3": "three"}}
+    assert back.message.request.message.operation == {"1": "one", "2": {"3": "three"}}
     assert digest(back.message.request) == back.message.digest == digest(request)
     assert Verifier(PUBLIC_KEYS).verify(back) is True
 
 
 def test_an_operation_may_be_nested_up_to_the_limit_of_the_client_port_and_no_deeper():
-    allowed = pre_prepare(Request(operation=nested(MAX_NESTING_DEPTH), timestamp=1, client="c"))
+    allowed = pre_prepare(signed_request(nested(MAX_NESTING_DEPTH)))
     assert over_the_wire(allowed) == allowed
-    too_deep = pre_prepare(Request(operation=nested(MAX_NESTING_DEPTH + 1), timestamp=1, client="c"))
+    too_deep = pre_prepare(signed_request(nested(MAX_NESTING_DEPTH + 1)))
     with pytest.raises(ValueError):
         over_the_wire(too_deep)
 
 
 def test_an_operation_nested_too_deep_is_refused_wherever_it_hides():
-    deep = Request(operation=nested(MAX_NESTING_DEPTH + 1), timestamp=1, client="c")
+    deep = signed_request(nested(MAX_NESTING_DEPTH + 1))
     hidden = sign(ViewChange(sender="b", view=1, prepared=(certificate(deep, 5),), checkpoint=PROOF))
     with pytest.raises(ValueError):
         over_the_wire(hidden)
@@ -135,10 +138,41 @@ def test_an_operation_nested_too_deep_is_refused_wherever_it_hides():
         over_the_wire(announced)
 
 
-@pytest.mark.parametrize("operation", ["", "not json", "{", "[1,"])
+@pytest.mark.parametrize("operation", ["", "not json", "{", "[1,", "NaN", "Infinity", "-Infinity", "1e999", "[1, NaN]", '{"a": [-1e999]}'])
 def test_an_operation_that_is_not_json_is_refused(operation):
     envelope = to_envelope(pre_prepare())
-    envelope.pre_prepare.message.request.operation = operation
+    envelope.pre_prepare.message.request.message.operation = operation
+    with pytest.raises(ValueError):
+        from_envelope(envelope)
+
+
+def test_an_operation_keeps_its_ordinary_numbers():
+    signed = pre_prepare(signed_request([1.5, 1e300, -2.5e-300, 2**62]))
+    assert over_the_wire(signed) == signed
+
+
+def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_refuse():
+    envelope = to_envelope(pre_prepare())
+    envelope.pre_prepare.message.request.signature = b"\x00"
+    arrived = from_envelope(envelope)
+    assert arrived.message.request == SignedMessage(REQUEST.message, b"\x00")
+    backup = replica("c")
+    assert backup.handle(arrived) == []
+    assert backup.pre_prepares == {}
+
+
+@pytest.mark.parametrize("command", ["NaN", "[Infinity]", "1e999"])
+def test_a_raft_command_with_a_number_that_is_not_a_real_number_is_refused(command):
+    envelope = to_envelope(AppendEntries("a", "b", 1, 0, 0, (LogEntry(1, {"op": "get"}),), 0))
+    envelope.append_entries.entries[0].command = command
+    with pytest.raises(ValueError):
+        from_envelope(envelope)
+
+
+@pytest.mark.parametrize("snapshot", ['{"a": NaN}', '{"a": [Infinity]}', '{"a": 1e999}'])
+def test_a_raft_snapshot_with_a_number_that_is_not_a_real_number_is_refused(snapshot):
+    envelope = to_envelope(InstallSnapshot("a", "b", 1, 3, 1, {"a": 1}))
+    envelope.install_snapshot.snapshot = snapshot
     with pytest.raises(ValueError):
         from_envelope(envelope)
 

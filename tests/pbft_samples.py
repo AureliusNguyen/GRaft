@@ -1,14 +1,23 @@
-"""Signed PBFT messages of every kind, for the tests of the wire formats."""
+"""Keys of clients, signed requests, and signed PBFT messages of every kind, shared by the PBFT tests."""
 
-from graft.pbft.messages import NULL_REQUEST, Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import Replica
+from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.replica import NULL_REQUEST, Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
 IDS = ("a", "b", "c", "d")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS}
 PUBLIC_KEYS = {replica_id: public_key_of(key) for replica_id, key in KEYS.items()}
-REQUEST = Request(operation={"op": "set", "key": "x", "value": [1, {"deep": None}, 2.5, True]}, timestamp=7, client="c1")
-OTHER = Request(operation={"op": "delete", "key": "y"}, timestamp=8, client="c2")
+CLIENT_IDS = ("c0", "c1", "c2", "c3")
+CLIENT_KEYS = {client: generate_private_key() for client in CLIENT_IDS}
+CLIENT_PUBLIC_KEYS = {client: public_key_of(key) for client, key in CLIENT_KEYS.items()}
+
+
+def signed_request(operation, timestamp=1, client="c1"):
+    return Signer(client, CLIENT_KEYS[client]).sign(Request(operation=operation, timestamp=timestamp, client=client))
+
+
+REQUEST = signed_request({"op": "set", "key": "x", "value": [1, {"deep": None}, 2.5, True]}, 7, "c1")
+OTHER = signed_request({"op": "delete", "key": "y"}, 8, "c2")
 
 
 def sign(message):
@@ -16,7 +25,7 @@ def sign(message):
 
 
 def replica(replica_id):
-    return Replica(replica_id, KEYS[replica_id], PUBLIC_KEYS)
+    return Replica(replica_id, KEYS[replica_id], PUBLIC_KEYS, CLIENT_PUBLIC_KEYS)
 
 
 def pre_prepare(request=REQUEST, sequence_number=1, view=0):

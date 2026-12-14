@@ -7,7 +7,7 @@ from graft.signing import SignedMessage
 
 
 def whole_number(value):
-    if type(value) != int:
+    if type(value) != int or not -2**63 <= value < 2**63:
         raise ValueError(f"expected a whole number, got {value!r}")
 
     return value
@@ -67,7 +67,7 @@ def signed(cls):
 
 FIELDS = {
     Request: {"operation": operation, "timestamp": whole_number, "client": text},
-    PrePrepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text, "request": record(Request)},
+    PrePrepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text, "request": signed(Request)},
     Prepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text},
     Commit: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text},
     Checkpoint: {"sender": text, "sequence_number": whole_number, "digest": text},

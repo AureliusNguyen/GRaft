@@ -8,9 +8,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
-from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView, Checkpoint
+from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView, Checkpoint, Request
 
-MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint)
+MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint, Request)
 
 @dataclass(frozen=True)
 class SignedMessage:
@@ -47,6 +47,8 @@ def bytes_to_sign(message) -> bytes:
 
     return json_bytes({"type": type(message).__name__, **asdict(message)})
 
+def signer_of(message) -> str:
+    return message.client if isinstance(message, Request) else message.sender
 
 def digest(request) -> str:
     return hashlib.sha256(json_bytes(asdict(request))).hexdigest()
@@ -59,7 +61,7 @@ class Signer:
     def sign(self, message) -> SignedMessage:
         data = bytes_to_sign(message)
 
-        if message.sender != self.node_id:
+        if signer_of(message) != self.node_id:
             raise ValueError("A node signs only its own messages")
 
         return SignedMessage(message, self.private_key.sign(data))
@@ -73,7 +75,7 @@ class Verifier:
         if not isinstance(signed, SignedMessage) or type(signed.message) not in MESSAGE_TYPES:
             return False
 
-        key = self.public_keys.get(signed.message.sender)
+        key = self.public_keys.get(signer_of(signed.message))
 
         if key is None or not isinstance(signed.signature, bytes):
             return False

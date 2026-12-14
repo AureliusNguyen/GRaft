@@ -8,12 +8,13 @@ from graft.messages import RequestVote
 from graft.pbft.messages import Commit, PrePrepare, Prepare, Request
 from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
-REQUEST = Request(operation={"op": "set", "key": "x", "value": 1}, timestamp=1, client="c1")
-OTHER = Request(operation={"op": "set", "key": "x", "value": 2}, timestamp=1, client="c1")
-THIRD = Request(operation={"op": "delete", "key": "y"}, timestamp=2, client="c2")
+REQUEST = signed_request({"op": "set", "key": "x", "value": 1}, 1, "c1")
+OTHER = signed_request({"op": "set", "key": "x", "value": 2}, 1, "c1")
+THIRD = signed_request({"op": "delete", "key": "y"}, 2, "c2")
 D = digest(REQUEST)
 
 
@@ -22,7 +23,7 @@ def public_keys(size=4):
 
 
 def replica(replica_id="b", size=4):
-    return Replica(replica_id, KEYS[replica_id], public_keys(size))
+    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS)
 
 
 def sign(message):
@@ -54,9 +55,9 @@ def prepared_backup(request=REQUEST, sequence_number=1):
 
 
 def test_a_request_exposes_its_parts():
-    assert REQUEST.operation == {"op": "set", "key": "x", "value": 1}
-    assert REQUEST.timestamp == 1
-    assert REQUEST.client == "c1"
+    assert REQUEST.message.operation == {"op": "set", "key": "x", "value": 1}
+    assert REQUEST.message.timestamp == 1
+    assert REQUEST.message.client == "c1"
 
 
 def test_a_pre_prepare_exposes_its_parts():
@@ -80,21 +81,21 @@ def test_messages_compare_by_value_and_a_prepare_is_not_a_commit():
 
 
 @pytest.mark.parametrize(
-    "message", [REQUEST, PrePrepare("a", 0, 1, D, REQUEST), Prepare("b", 0, 1, D), Commit("b", 0, 1, D)]
+    "message", [REQUEST.message, PrePrepare("a", 0, 1, D, REQUEST), Prepare("b", 0, 1, D), Commit("b", 0, 1, D)]
 )
 def test_messages_are_immutable(message):
     with pytest.raises(dataclasses.FrozenInstanceError):
         message.timestamp = 9
 
 
-def test_a_digest_is_the_sha256_of_the_request_as_64_hex_characters():
+def test_a_digest_is_the_sha256_of_the_signed_request_as_64_hex_characters():
     assert isinstance(D, str) and len(D) == 64
     assert set(D) <= set("0123456789abcdef")
 
 
 def test_equal_requests_have_the_same_digest_whatever_the_order_of_keys():
-    first = Request({"op": "set", "key": "x", "value": {"a": 1, "b": 2}}, 1, "c1")
-    second = Request({"value": {"b": 2, "a": 1}, "key": "x", "op": "set"}, 1, "c1")
+    first = signed_request({"op": "set", "key": "x", "value": {"a": 1, "b": 2}}, 1, "c1")
+    second = signed_request({"value": {"b": 2, "a": 1}, "key": "x", "op": "set"}, 1, "c1")
     assert digest(first) == digest(second)
 
 
@@ -102,11 +103,12 @@ def test_equal_requests_have_the_same_digest_whatever_the_order_of_keys():
     "other",
     [
         OTHER,
-        Request(REQUEST.operation, 2, "c1"),
-        Request(REQUEST.operation, 1, "c2"),
-        Request({"op": "set", "key": "x", "value": "1"}, 1, "c1"),
-        Request({"op": "set", "key": "x", "value": True}, 1, "c1"),
-        Request({"op": "set", "key": "x", "value": 1, "extra": None}, 1, "c1"),
+        signed_request(REQUEST.message.operation, 2, "c1"),
+        signed_request(REQUEST.message.operation, 1, "c2"),
+        signed_request({"op": "set", "key": "x", "value": "1"}, 1, "c1"),
+        signed_request({"op": "set", "key": "x", "value": True}, 1, "c1"),
+        signed_request({"op": "set", "key": "x", "value": 1, "extra": None}, 1, "c1"),
+        SignedMessage(REQUEST.message, OTHER.signature),
     ],
 )
 def test_requests_that_differ_in_any_part_have_different_digests(other):
@@ -145,7 +147,7 @@ def test_a_new_replica_is_in_view_zero_with_nothing_committed():
 def test_a_replica_knows_every_replica_in_sorted_order():
     keys = public_keys()
     shuffled = {replica_id: keys[replica_id] for replica_id in ("c", "a", "d", "b")}
-    assert Replica("c", KEYS["c"], shuffled).replicas == ["a", "b", "c", "d"]
+    assert Replica("c", KEYS["c"], shuffled, CLIENT_PUBLIC_KEYS).replicas == ["a", "b", "c", "d"]
 
 
 @pytest.mark.parametrize("replica_id", ["a", "b", "c", "d"])
@@ -172,12 +174,12 @@ def test_two_quorums_always_share_an_honest_replica_and_a_quorum_can_form_withou
 
 def test_a_replica_refuses_a_private_key_that_is_not_its_own():
     with pytest.raises(ValueError):
-        Replica("b", KEYS["c"], public_keys())
+        Replica("b", KEYS["c"], public_keys(), CLIENT_PUBLIC_KEYS)
 
 
 def test_a_replica_refuses_to_start_when_it_is_not_one_of_the_replicas():
     with pytest.raises(ValueError):
-        Replica("z", KEYS["z"], public_keys())
+        Replica("z", KEYS["z"], public_keys(), CLIENT_PUBLIC_KEYS)
 
 
 def test_the_primary_multicasts_a_signed_pre_prepare_for_a_request():

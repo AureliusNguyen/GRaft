@@ -1,6 +1,7 @@
 import json
 from dataclasses import asdict, fields
 
+from graft.api import parse_json
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
 from graft.signing import SignedMessage
@@ -29,7 +30,7 @@ def serialize(message) -> str:
     return json.dumps(data)
 
 def deserialize(text: str):
-    data = json.loads(text)
+    data = parse_json(text)
     
     if not isinstance(data, dict):
         raise ValueError("a message must be a JSON object")

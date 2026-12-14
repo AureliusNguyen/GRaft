@@ -3,7 +3,7 @@ from dataclasses import is_dataclass
 
 from graft.log import LogEntry
 from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
-from graft.api import MAX_NESTING_DEPTH, depth_of
+from graft.api import MAX_NESTING_DEPTH, depth_of, parse_json
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage
 from graft.transport.grpc_protobuf import raft_pb2
@@ -50,7 +50,7 @@ def to_proto(value):
 
 
 def parse_operation(text):
-    operation = json.loads(text)
+    operation = parse_json(text)
 
     if depth_of(operation) > MAX_NESTING_DEPTH:
         raise ValueError("the operation is nested too deep")
@@ -124,10 +124,10 @@ def from_envelope(envelope):
     values = {descriptor.name: getattr(inner, descriptor.name) for descriptor in inner.DESCRIPTOR.fields}
 
     if "entries" in values:
-        values["entries"] = tuple(LogEntry(entry.term, json.loads(entry.command)) for entry in inner.entries)
+        values["entries"] = tuple(LogEntry(entry.term, parse_json(entry.command)) for entry in inner.entries)
         
     if "snapshot" in values:
-        values["snapshot"] = json.loads(inner.snapshot)
+        values["snapshot"] = parse_json(inner.snapshot)
 
         if not isinstance(values["snapshot"], dict):
             raise ValueError("a snapshot must be a JSON object")

@@ -4,9 +4,10 @@ import dataclasses
 
 import pytest
 
-from graft.pbft.messages import NULL_REQUEST, Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import LOG_SIZE, Replica
+from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.replica import NULL_REQUEST, LOG_SIZE, Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
@@ -15,7 +16,7 @@ OTHER_STATE = "another state"
 
 
 def numbered(number):
-    return Request(operation={"op": "set", "key": "x", "value": number}, timestamp=number, client="c1")
+    return signed_request({"op": "set", "key": "x", "value": number}, number, "c1")
 
 
 def public_keys(size=4):
@@ -23,7 +24,7 @@ def public_keys(size=4):
 
 
 def replica(replica_id, size=4, log_size=8):
-    return Replica(replica_id, KEYS[replica_id], public_keys(size), log_size=log_size)
+    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS, log_size=log_size)
 
 
 def sign(message):
@@ -136,7 +137,7 @@ def test_a_new_replica_has_no_stable_checkpoint_and_a_low_water_mark_of_zero():
 
 def test_the_log_size_is_two_hundred_unless_another_size_is_given():
     assert LOG_SIZE == 200
-    assert Replica("c", KEYS["c"], public_keys()).high_watermark == 200
+    assert Replica("c", KEYS["c"], public_keys(), CLIENT_PUBLIC_KEYS).high_watermark == 200
 
 
 def test_a_backup_accepts_a_pre_prepare_at_the_high_watermark_and_none_above_it():

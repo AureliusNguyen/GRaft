@@ -4,15 +4,16 @@ import dataclasses
 
 import pytest
 
-from graft.pbft.messages import NULL_REQUEST, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import Replica
+from graft.pbft.messages import Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.replica import NULL_REQUEST, Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
-REQUEST = Request(operation={"op": "set", "key": "x", "value": 1}, timestamp=1, client="c1")
-OTHER = Request(operation={"op": "set", "key": "x", "value": 2}, timestamp=1, client="c1")
-THIRD = Request(operation={"op": "delete", "key": "y"}, timestamp=2, client="c2")
+REQUEST = signed_request({"op": "set", "key": "x", "value": 1}, 1, "c1")
+OTHER = signed_request({"op": "set", "key": "x", "value": 2}, 1, "c1")
+THIRD = signed_request({"op": "delete", "key": "y"}, 2, "c2")
 
 
 def public_keys(size=4):
@@ -20,7 +21,7 @@ def public_keys(size=4):
 
 
 def replica(replica_id, size=4):
-    return Replica(replica_id, KEYS[replica_id], public_keys(size))
+    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS)
 
 
 def sign(message):
@@ -105,7 +106,7 @@ def assert_is_a_certificate_for(found, request, sequence_number, view=0):
 
 
 def test_the_null_request_does_nothing_and_belongs_to_nobody():
-    assert NULL_REQUEST == Request(operation=None, timestamp=0, client="")
+    assert NULL_REQUEST == SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
 
 
 def test_a_view_change_and_a_new_view_expose_their_parts():

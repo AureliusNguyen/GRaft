@@ -1,23 +1,28 @@
-from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, NULL_REQUEST, Checkpoint
-from graft.signing import Signer, Verifier, digest, public_key_of
+from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, Checkpoint
+from graft.signing import SignedMessage, Signer, Verifier, digest, public_key_of
 
 
 LOG_SIZE = 200
 VIEW_CHANGE_TIMEOUT = 50
 RESEND_INTERVAL = 5
+NULL_REQUEST = SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
 
 def stable_number(proof) -> int:
     return proof[0].message.sequence_number if proof else 0
 
 class Replica:
-    def __init__(self, replica_id, private_key, public_keys, log_size=LOG_SIZE, view_change_timeout=VIEW_CHANGE_TIMEOUT, resend_interval=RESEND_INTERVAL):
+    def __init__(self, replica_id, private_key, public_keys, client_public_keys, log_size=LOG_SIZE, view_change_timeout=VIEW_CHANGE_TIMEOUT, resend_interval=RESEND_INTERVAL):
         if public_keys.get(replica_id) != public_key_of(private_key):
             raise ValueError("The private key does not belong to this replica")
-
+        
+        if set(client_public_keys) & set(public_keys):
+            raise ValueError("A client cannot share an id with a replica")
+        
         self.replica_id = replica_id
         self.replicas = sorted(public_keys)
         self.signer = Signer(replica_id, private_key)
         self.verifier = Verifier(public_keys)
+        self.client_verifier = Verifier(client_public_keys)
         self.f = (len(self.replicas) - 1) // 3
         self.quorum = (len(self.replicas) + self.f) // 2 + 1
         self.view = 0
@@ -39,7 +44,8 @@ class Replica:
         self.timeout = view_change_timeout
         self.ticks_remaining = view_change_timeout
         self.resend_ticks_remaining = resend_interval
-        self.waiting_for = set()
+        self.waiting_for = {}
+        self.latest_timestamps = {}
         self.sent_new_view = None
 
     def primary_of(self, view):
@@ -49,14 +55,33 @@ class Replica:
     def primary(self):
         return self.primary_of(self.view)
 
-    def handle_request(self, request) -> list:
-        request_digest = digest(request)
-        self.waiting_for.add(request_digest)
+    def valid_request(self, signed) -> bool:
+        return self.client_verifier.verify(signed) and isinstance(signed.message, Request)
 
-        if any(signed.message.digest == request_digest for signed in self.pre_prepares.values()):
+    def is_old(self, request) -> bool:
+        return request.client in self.latest_timestamps and request.timestamp <= self.latest_timestamps[request.client]
+
+    def handle_request(self, signed) -> list:
+        if not self.valid_request(signed) or self.is_old(signed.message):
             return []
 
-        return self.propose(request)
+        awaited = self.waiting_for.get(signed.message.client)
+
+        if awaited is None or awaited.message.timestamp <= signed.message.timestamp:
+            self.waiting_for[signed.message.client] = signed
+
+        if any(accepted.message.digest == digest(signed) for accepted in self.pre_prepares.values()):
+            return []
+
+        return self.propose(signed)
+
+    def proposes_valid_request(self, pre_prepare) -> bool:
+        request = pre_prepare.request
+
+        if request != NULL_REQUEST and not self.valid_request(request):
+            return False
+
+        return digest(request) == pre_prepare.digest
 
     def timer_running(self) -> bool:
         if not self.in_view_change:
@@ -65,28 +90,6 @@ class Replica:
         others = sum(1 for signed in self.view_changes.values() if signed.message.view >= self.view)
 
         return others >= self.quorum - 1
-
-    def restart_timer(self):
-        self.ticks_remaining = self.timeout
-
-    def tick(self) -> list:
-        if not self.timer_running():
-            self.restart_timer()
-        else:
-            self.ticks_remaining -= 1
-
-            if self.ticks_remaining <= 0:
-                return self.start_view_change()
-
-        self.resend_ticks_remaining -= 1
-
-        if self.resend_ticks_remaining > 0:
-            return []
-
-        self.resend_ticks_remaining = self.resend_interval
-
-        return self.messages_to_resend()
-
 
     def restart_timer(self):
         self.ticks_remaining = self.timeout
@@ -153,7 +156,7 @@ class Replica:
         if message.sequence_number in self.pre_prepares:
             return []
 
-        if not isinstance(message.request, Request) or digest(message.request) != message.digest:
+        if not self.proposes_valid_request(message):
             return []
 
         return self.accept_pre_prepare(signed)
@@ -236,13 +239,23 @@ class Replica:
     def advance_commit_index(self):
         while self.committed_local(self.commit_index + 1):
             self.commit_index += 1
-            self.stop_waiting_for(self.committed.get(self.commit_index))
+            signed = self.committed.get(self.commit_index)
+
+            if signed is not None:
+                self.remember_timestamp(signed.message)
+                self.stop_waiting_for(signed.message)
+
+    def remember_timestamp(self, request):
+        if not self.is_old(request):
+            self.latest_timestamps[request.client] = request.timestamp
 
     def stop_waiting_for(self, request):
-        if request is None or digest(request) not in self.waiting_for:
+        awaited = self.waiting_for.get(request.client)
+
+        if awaited is None or awaited.message.timestamp > request.timestamp:
             return
 
-        self.waiting_for.discard(digest(request))
+        del self.waiting_for[request.client]
         self.timeout = self.view_change_timeout
         self.restart_timer()
 
@@ -284,7 +297,7 @@ class Replica:
         if accepted.sender != self.primary_of(accepted.view):
             return False
 
-        if not isinstance(accepted.request, Request) or digest(accepted.request) != accepted.digest:
+        if not self.proposes_valid_request(accepted):
             return False
 
         senders = set()
@@ -411,7 +424,7 @@ class Replica:
             if not isinstance(accepted, PrePrepare) or (accepted.sender, accepted.view) != (message.sender, message.view):
                 return False
 
-            if not isinstance(accepted.request, Request) or digest(accepted.request) != accepted.digest:
+            if not self.proposes_valid_request(accepted):
                 return False
 
             proposed.append((accepted.sequence_number, accepted.request))
