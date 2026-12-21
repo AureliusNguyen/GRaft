@@ -1,47 +1,15 @@
 import json
-import math
 import threading
 from concurrent.futures import TimeoutError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
+from graft.serialization import MAX_NESTING_DEPTH, depth_of, parse_json
+
 POLL_SECONDS = 0.02
 OPERATIONS = {"GET": "get", "PUT": "set", "DELETE": "delete"}
 MAX_BODY_BYTES = 10**6
-MAX_NESTING_DEPTH = 32
 MAX_REQUEST_ID_LENGTH = 100
-
-def refuse_constant(name):
-    raise ValueError(f"{name} is not a real number")
-
-def depth_of(value):
-    deepest = 0
-    waiting = [(value, 0)]
-    
-    while waiting:
-        item, depth = waiting.pop()
-        
-        if isinstance(item, dict):
-            waiting.extend((child, depth + 1) for child in item.values())
-            depth += 1
-        elif isinstance(item, list):
-            waiting.extend((child, depth + 1) for child in item)
-            depth += 1
-            
-        deepest = max(deepest, depth)
-        
-    return deepest
-
-def finite_number(text):
-    number = float(text)
-
-    if not math.isfinite(number):
-        raise ValueError(f"{text} is too large to be a number")
-
-    return number
-
-def parse_json(text):
-    return json.loads(text, parse_constant=refuse_constant, parse_float=finite_number)
 
 def parse_value(body):
     value = parse_json(body)

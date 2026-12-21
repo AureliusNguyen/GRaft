@@ -1,7 +1,7 @@
 import json
 from dataclasses import asdict
 
-from graft.api import MAX_NESTING_DEPTH, depth_of
+from graft.serialization import MAX_NESTING_DEPTH, depth_of
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage
 

@@ -2,8 +2,8 @@
 
 import random
 
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
 from tests.cluster import ELECTION_TIMEOUT, Cluster
 
 TIMEOUT = 10

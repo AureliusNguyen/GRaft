@@ -4,9 +4,9 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
+from graft.raft.log import LogEntry
+from graft.raft.messages import RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
 
 TIMEOUT = 10
 HEARTBEAT = 3

@@ -4,7 +4,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from graft.messages import RequestVote
+from graft.raft.messages import RequestVote
 from graft.pbft.messages import Checkpoint, PrePrepare, Prepare, Reply, Request, ViewChange
 from graft.pbft.replica import LOG_SIZE, NULL_REQUEST, Replica
 from graft.pbft.server import CHECKPOINT_INTERVAL, MAX_REQUESTS_PER_STEP, PbftServer

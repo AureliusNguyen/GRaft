@@ -1,6 +1,6 @@
 """A stand-in persistence for server tests that records every save and can be told to fail."""
 
-from graft.persistence.base import Persistence, SavedState
+from graft.raft.persistence.base import Persistence, SavedState
 
 
 class FakePersistence(Persistence):

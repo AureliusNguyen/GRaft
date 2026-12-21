@@ -7,15 +7,15 @@ import time
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import (
+from graft.raft.log import LogEntry
+from graft.raft.messages import (
     AppendEntries,
     AppendEntriesResponse,
     RequestVote,
     RequestVoteResponse,
 )
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from graft.transport.http_json.transport import HttpJsonTransport
@@ -329,7 +329,7 @@ def make_real_cluster(addresses, seed):
             ),
             rng=random.Random(f"{seed}/{node_id}"),
         )
-        servers[node_id] = Server(node, HttpJsonTransport(node_id, addresses), MemoryStore(), FakePersistence())
+        servers[node_id] = RaftServer(node, HttpJsonTransport(node_id, addresses), MemoryStore(), FakePersistence())
         servers[node_id].transport.start()
     return servers
 

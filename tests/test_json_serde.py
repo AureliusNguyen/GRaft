@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import (
+from graft.raft.log import LogEntry
+from graft.raft.messages import (
     AppendEntries,
     AppendEntriesResponse,
     RequestVote,

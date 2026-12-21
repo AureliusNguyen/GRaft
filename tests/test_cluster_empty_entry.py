@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.node import Role
+from graft.raft.log import LogEntry
+from graft.raft.node import Role
 from tests.cluster import ELECTION_TIMEOUT, Cluster
 
 THREE = ("a", "b", "c")

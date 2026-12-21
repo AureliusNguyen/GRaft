@@ -2,7 +2,7 @@
 
 import random
 
-from graft.messages import AppendEntries
+from graft.raft.messages import AppendEntries
 from graft.transport.base import Transport
 from graft.transport.memory import MemoryNetwork
 

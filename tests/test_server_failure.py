@@ -4,12 +4,12 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntriesResponse, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.persistence.base import SavedState
-from graft.persistence.sqlite import SQLitePersistence
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntriesResponse, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.persistence.base import SavedState
+from graft.raft.persistence.sqlite import SQLitePersistence
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -71,7 +71,7 @@ def make_server(peers=("b", "c"), persistence=None):
         ),
         rng=random.Random(0),
     )
-    return Server(node, CountingTransport(), BreakableStore(), persistence or FakePersistence())
+    return RaftServer(node, CountingTransport(), BreakableStore(), persistence or FakePersistence())
 
 
 def step_until_sent(server):
@@ -112,7 +112,7 @@ def fail_by_election(server):
 
 
 def vote_request(sender, term):
-    from graft.messages import RequestVote
+    from graft.raft.messages import RequestVote
 
     return RequestVote(sender=sender, receiver="a", term=term, last_log_index=0, last_log_term=0)
 

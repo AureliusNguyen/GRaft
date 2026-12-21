@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from graft.node import RaftNode, Settings
+from graft.raft.node import RaftNode, Settings
 
 
 def test_the_optional_settings_are_off_unless_given():

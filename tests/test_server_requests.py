@@ -5,10 +5,10 @@ import sys
 import threading
 from concurrent.futures import Future
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.server import MAX_PROPOSALS_PER_STEP, Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import MAX_PROPOSALS_PER_STEP, RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -48,7 +48,7 @@ def make_server(peers=("b", "c")):
         ),
         rng=random.Random(0),
     )
-    return Server(node, FakeTransport(), MemoryStore(), FakePersistence())
+    return RaftServer(node, FakeTransport(), MemoryStore(), FakePersistence())
 
 
 def make_leader_server(peers=("b", "c")):

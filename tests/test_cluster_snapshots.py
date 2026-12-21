@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from graft.messages import InstallSnapshot
+from graft.raft.messages import InstallSnapshot
 from tests.cluster import ELECTION_TIMEOUT, Cluster
 
 THREE = ("a", "b", "c")

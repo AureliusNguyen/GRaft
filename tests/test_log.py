@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from graft.log import Log, LogEntry
+from graft.raft.log import Log, LogEntry
 
 
 def entries_with_terms(*terms):

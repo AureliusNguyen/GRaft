@@ -2,7 +2,7 @@
 
 import pytest
 
-from graft.persistence.base import Persistence, SavedState
+from graft.raft.persistence.base import Persistence, SavedState
 
 
 class OnlyLoads(Persistence):

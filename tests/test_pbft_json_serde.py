@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from graft.api import MAX_NESTING_DEPTH
-from graft.messages import RequestVote
+from graft.serialization import MAX_NESTING_DEPTH
+from graft.raft.messages import RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.http_json.serde import deserialize, serialize

@@ -6,9 +6,9 @@ import random
 import pytest
 from google.protobuf.message import DecodeError
 
-from graft.api import MAX_NESTING_DEPTH
-from graft.log import LogEntry
-from graft.messages import AppendEntries, InstallSnapshot, RequestVote
+from graft.serialization import MAX_NESTING_DEPTH
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, InstallSnapshot, RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.grpc_protobuf import raft_pb2

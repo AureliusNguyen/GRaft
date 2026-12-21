@@ -1,9 +1,9 @@
 import json
 from dataclasses import is_dataclass
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
-from graft.api import MAX_NESTING_DEPTH, depth_of, parse_json
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.serialization import MAX_NESTING_DEPTH, depth_of, parse_json
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage
 from graft.transport.grpc_protobuf import raft_pb2

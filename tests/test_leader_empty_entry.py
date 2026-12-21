@@ -4,10 +4,10 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.persistence.base import SavedState
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.persistence.base import SavedState
 
 TIMEOUT = 10
 HEARTBEAT = 3

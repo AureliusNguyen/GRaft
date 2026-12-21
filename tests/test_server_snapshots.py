@@ -4,12 +4,12 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.persistence.base import SavedState
-from graft.persistence.sqlite import SQLitePersistence
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.persistence.base import SavedState
+from graft.raft.persistence.sqlite import SQLitePersistence
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -95,7 +95,7 @@ def make_server(peers=(), persistence=None, store=None, **options):
     node.restore(persistence.load())
     transport = CheckingTransport()
     store = CheckingStore() if store is None else store
-    server = Server(node, transport, store, persistence, **options)
+    server = RaftServer(node, transport, store, persistence, **options)
     transport.server = server
     store.server = server
     return server

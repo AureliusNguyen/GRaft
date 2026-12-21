@@ -1,10 +1,10 @@
 import queue
 from concurrent.futures import Future
-from graft.node import Role, is_configuration
+from graft.raft.node import Role, is_configuration
 
 MAX_PROPOSALS_PER_STEP = 100
 
-class Server:
+class RaftServer:
     def __init__(self, node, transport, store, persistence, snapshot_threshold=None):
         self.node = node
         self.transport = transport

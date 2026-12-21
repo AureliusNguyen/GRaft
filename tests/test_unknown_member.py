@@ -6,10 +6,10 @@ import time
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, RequestVote
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, RequestVote
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.grpc_protobuf.transport import GrpcTransport
 from graft.transport.http_json.transport import HttpJsonTransport
@@ -79,7 +79,7 @@ def test_a_node_told_of_a_member_it_has_no_address_for_does_not_go_into_repair(t
     addresses = free_addresses()
     transport = transport_class("a", addresses)
     node = RaftNode(Settings(node_id="a", peers=["b"], election_timeout=TIMEOUT, heartbeat_interval=3), rng=random.Random(0))
-    server = Server(node, transport, MemoryStore(), FakePersistence())
+    server = RaftServer(node, transport, MemoryStore(), FakePersistence())
     transport.start()
     try:
         added = LogEntry(1, {"op": "configuration", "members": ["a", "b", "z"]})

@@ -10,10 +10,10 @@ import time
 import pytest
 
 from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, MAX_REQUEST_ID_LENGTH, ClientApi
-from graft.log import LogEntry
-from graft.messages import AppendEntries, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -64,7 +64,7 @@ def become_leader(node):
 
 class Running:
     def __init__(self, node, timeout_seconds=5.0):
-        self.server = Server(node, SilentTransport(), MemoryStore(), FakePersistence())
+        self.server = RaftServer(node, SilentTransport(), MemoryStore(), FakePersistence())
         self.addresses = free_addresses()
         self.port = self.addresses["a"][1]
         self.api = ClientApi(self.server, "a", self.addresses, timeout_seconds=timeout_seconds)
@@ -628,7 +628,7 @@ def test_a_read_on_a_leader_that_cannot_reach_a_majority_times_out_instead_of_an
 def test_the_client_port_can_listen_on_another_host_than_the_one_it_is_known_by():
     node = make_node(peers=())
     node.start_election()
-    server = Server(node, SilentTransport(), MemoryStore(), FakePersistence())
+    server = RaftServer(node, SilentTransport(), MemoryStore(), FakePersistence())
     addresses = free_addresses()
     port = addresses["a"][1]
     api = ClientApi(server, "a", {**addresses, "a": ("203.0.113.9", port)}, listen_host=HOST)

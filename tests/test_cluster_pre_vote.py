@@ -2,8 +2,8 @@
 
 import pytest
 
-from graft.messages import PreVote, RequestVote
-from graft.node import Role
+from graft.raft.messages import PreVote, RequestVote
+from graft.raft.node import Role
 from tests.cluster import ELECTION_TIMEOUT, Cluster
 from tests.test_cluster_snapshots import apply_everywhere, new_cluster, run_with_trouble, set_command, settle, the_leader, write
 

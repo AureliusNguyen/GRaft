@@ -3,10 +3,10 @@
 import random
 from pathlib import Path
 
-from graft.node import RaftNode, Role, Settings
-from graft.persistence.base import SavedState
-from graft.persistence.sqlite import SQLitePersistence
-from graft.server import Server
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.persistence.base import SavedState
+from graft.raft.persistence.sqlite import SQLitePersistence
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from graft.transport.memory import MemoryNetwork
@@ -120,7 +120,7 @@ class Cluster:
         self.nodes[node_id] = node
         self.persistences[node_id] = persistence
         options = {} if self.snapshot_threshold is None else {"snapshot_threshold": self.snapshot_threshold}
-        self.servers[node_id] = Server(node, transport, self.stores[node_id], persistence, **options)
+        self.servers[node_id] = RaftServer(node, transport, self.stores[node_id], persistence, **options)
 
     def after_send(self, node_id, message):
         if self.folder is not None:

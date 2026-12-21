@@ -2,8 +2,8 @@
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
 from graft.transport.grpc_protobuf import raft_pb2
 from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
 

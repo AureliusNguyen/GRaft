@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from graft.messages import InstallSnapshot
+from graft.raft.messages import InstallSnapshot
 from graft.transport.grpc_protobuf import raft_pb2
 from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
 from graft.transport.grpc_protobuf.transport import GrpcTransport

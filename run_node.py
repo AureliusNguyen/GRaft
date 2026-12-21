@@ -3,14 +3,14 @@ import sys
 import time
 from pathlib import Path
 
-from graft.node import RaftNode, Settings
-from graft.server import Server
+from graft.raft.node import RaftNode, Settings
+from graft.raft.server import RaftServer
 from graft.transport.http_json.transport import HttpJsonTransport
 from graft.transport.grpc_protobuf.transport import GrpcTransport
 from graft.store.sqlite import SQLiteStore
 from graft.store.in_memory import MemoryStore
 from graft.api import ClientApi
-from graft.persistence.sqlite import SQLitePersistence
+from graft.raft.persistence.sqlite import SQLitePersistence
 from graft.configuration import load_configuration
 
 
@@ -65,8 +65,8 @@ def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
     )
     transport = TRANSPORTS[transport_name](node_id=node_id, addresses=peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())
-    server = Server(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)
-    # server = Server(node=raft_node, transport=transport, store=SQLiteStore(node_dir / "store.db"), persistence=persistence)
+    server = RaftServer(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)
+    # server = RaftServer(node=raft_node, transport=transport, store=SQLiteStore(node_dir / "store.db"), persistence=persistence)
 
     transport.start()
     ClientApi(server, node_id, client_addresses, listen_host=listen_host).start()

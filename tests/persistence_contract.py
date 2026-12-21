@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from graft.log import Log, LogEntry
-from graft.persistence.base import Persistence, SavedState
+from graft.raft.log import Log, LogEntry
+from graft.raft.persistence.base import Persistence, SavedState
 
 
 def entries(*terms, start=1):

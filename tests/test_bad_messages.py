@@ -4,10 +4,10 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.cluster import ELECTION_TIMEOUT, Cluster
@@ -206,7 +206,7 @@ class ScriptedTransport(Transport):
 def test_forged_messages_do_not_put_a_server_into_repair():
     node = make_leader()
     persistence = FakePersistence()
-    server = Server(node, ScriptedTransport(), MemoryStore(), persistence)
+    server = RaftServer(node, ScriptedTransport(), MemoryStore(), persistence)
     server.step()
     saves = len(persistence.saves)
     server.transport.sent.clear()

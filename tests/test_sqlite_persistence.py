@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from graft.persistence.sqlite import SQLitePersistence
+from graft.raft.persistence.sqlite import SQLitePersistence
 from tests.persistence_contract import *
 
 REPO = Path(__file__).parent.parent
@@ -17,8 +17,8 @@ REPO = Path(__file__).parent.parent
 SAVE_THEN_DIE = """
 import os
 import sys
-from graft.log import LogEntry
-from graft.persistence.sqlite import SQLitePersistence
+from graft.raft.log import LogEntry
+from graft.raft.persistence.sqlite import SQLitePersistence
 
 persistence = SQLitePersistence(sys.argv[1])
 persistence.save(3, "b", 1, (LogEntry(1, {"op": "set", "key": "x", "value": 1}), LogEntry(3, None)))
@@ -28,8 +28,8 @@ os._exit(1)
 
 SAVE_FOREVER = """
 import sys
-from graft.log import LogEntry
-from graft.persistence.sqlite import SQLitePersistence
+from graft.raft.log import LogEntry
+from graft.raft.persistence.sqlite import SQLitePersistence
 
 persistence = SQLitePersistence(sys.argv[1])
 state = persistence.load()
@@ -380,8 +380,8 @@ def test_a_snapshot_saved_by_a_process_that_dies_without_closing_is_there(path):
     script = """
 import os
 import sys
-from graft.log import LogEntry
-from graft.persistence.sqlite import SQLitePersistence
+from graft.raft.log import LogEntry
+from graft.raft.persistence.sqlite import SQLitePersistence
 
 persistence = SQLitePersistence(sys.argv[1])
 persistence.save(3, "b", 1, tuple(LogEntry(1, number) for number in range(1, 6)))

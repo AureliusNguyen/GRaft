@@ -1,9 +1,9 @@
 import json
 from dataclasses import asdict, fields
 
-from graft.api import parse_json
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.serialization import parse_json
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
 from graft.signing import SignedMessage
 from graft.transport.http_json.pbft_serde import SIGNED_TYPES, deserialize_signed, serialize_signed
 

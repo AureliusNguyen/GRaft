@@ -2,10 +2,10 @@
 
 import random
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.persistence.base import SavedState
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.persistence.base import SavedState
 
 TIMEOUT = 10
 

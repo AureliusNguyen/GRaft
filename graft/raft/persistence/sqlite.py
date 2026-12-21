@@ -2,8 +2,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-from graft.log import LogEntry
-from graft.persistence.base import Persistence, SavedState
+from graft.raft.log import LogEntry
+from graft.raft.persistence.base import Persistence, SavedState
 
 
 class SQLitePersistence(Persistence):

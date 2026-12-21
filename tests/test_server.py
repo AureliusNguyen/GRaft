@@ -2,10 +2,10 @@
 
 import random
 
-from graft.log import Log, LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.log import Log, LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.base import Store
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -91,7 +91,7 @@ def make_server(arriving=(), already_applied=0, **node_options):
     transport = FakeTransport(journal, arriving)
     node = FakeNode(journal, **node_options)
     store = FakeStore(journal, already_applied)
-    return Server(node, transport, store, FakePersistence()), transport, journal
+    return RaftServer(node, transport, store, FakePersistence()), transport, journal
 
 
 def applied(journal):
@@ -102,7 +102,7 @@ def test_server_exposes_its_node_transport_store_and_persistence():
     journal = []
     node, transport, store = FakeNode(journal), FakeTransport(journal), FakeStore(journal)
     persistence = FakePersistence()
-    server = Server(node, transport, store, persistence)
+    server = RaftServer(node, transport, store, persistence)
     assert server.node is node
     assert server.transport is transport
     assert server.store is store
@@ -235,7 +235,7 @@ def make_real_server(journal, arriving=()):
         ),
         rng=random.Random(0),
     )
-    return Server(node, transport, FakeStore(journal), FakePersistence()), transport
+    return RaftServer(node, transport, FakeStore(journal), FakePersistence()), transport
 
 
 def test_a_real_node_answers_a_vote_request_through_the_server():

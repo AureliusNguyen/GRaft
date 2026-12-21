@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from graft.messages import RequestVote
+from graft.raft.messages import RequestVote
 from graft.pbft.messages import Commit, PrePrepare, Prepare, Request
 from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of

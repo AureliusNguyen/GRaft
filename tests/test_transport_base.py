@@ -2,7 +2,7 @@
 
 import pytest
 
-from graft.messages import RequestVote
+from graft.raft.messages import RequestVote
 from graft.transport.base import Transport
 
 

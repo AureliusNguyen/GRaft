@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum
-from graft.log import Log, LogEntry
-from graft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.raft.log import Log, LogEntry
+from graft.raft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse
 import random
 
 class Role(Enum):

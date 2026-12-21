@@ -4,10 +4,10 @@ import random
 
 import pytest
 
-from graft.log import LogEntry
-from graft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
-from graft.node import RaftNode, Role, Settings
-from graft.server import Server
+from graft.raft.log import LogEntry
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.node import RaftNode, Role, Settings
+from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
@@ -47,7 +47,7 @@ def make_server(peers=("b", "c")):
         ),
         rng=random.Random(0),
     )
-    return Server(node, ScriptedTransport(), MemoryStore(), FakePersistence())
+    return RaftServer(node, ScriptedTransport(), MemoryStore(), FakePersistence())
 
 
 def echo(server, sender, message=None, success=True):
