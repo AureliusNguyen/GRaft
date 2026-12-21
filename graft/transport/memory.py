@@ -13,25 +13,26 @@ class MemoryNetwork:
     def transport_for(self, node_id):
         return MemoryTransport(self, node_id)
 
-    def send(self, message):
-        if self.is_blocked(message) or self.rng.random() < self.drop_rate:
+    def send(self, sender, receiver, message):
+        if self.is_blocked(sender, receiver) or self.rng.random() < self.drop_rate:
             return
+        
         arrival = self.now + self.rng.randint(1, self.max_delay)
-        self.in_flight.append((arrival, message))
+        self.in_flight.append((arrival, sender, receiver, message))
 
     def advance(self):
         self.now += 1
 
     def arrivals_for(self, node_id):
         arriving, waiting = [], []
-        for arrival, message in self.in_flight:
-            if arrival <= self.now and message.receiver == node_id:
+        for arrival, sender, receiver, message in self.in_flight:
+            if arrival > self.now or receiver != node_id:
+                waiting.append((arrival, sender, receiver, message))
+            elif not self.is_blocked(sender, receiver):
                 arriving.append(message)
-            else:
-                waiting.append((arrival, message))
         self.in_flight = waiting
 
-        return [message for message in arriving if not self.is_blocked(message)]
+        return arriving
 
     def partition(self, *groups):
         for group in groups:
@@ -42,8 +43,8 @@ class MemoryNetwork:
     def heal(self):
         self.blocked_pairs.clear()
 
-    def is_blocked(self, message):
-        return (message.sender, message.receiver) in self.blocked_pairs
+    def is_blocked(self, sender, receiver):
+        return (sender, receiver) in self.blocked_pairs
 
 
 class MemoryTransport(Transport):
@@ -51,8 +52,8 @@ class MemoryTransport(Transport):
         self.network = network
         self.node_id = node_id
 
-    def send(self, message):
-        self.network.send(message)
+    def send_to(self, receiver, message):
+        self.network.send(self.node_id, receiver, message)
 
     def receive(self):
         return self.network.arrivals_for(self.node_id)

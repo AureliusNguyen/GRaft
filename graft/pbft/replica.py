@@ -56,7 +56,7 @@ class Replica:
         return self.primary_of(self.view)
 
     def valid_request(self, signed) -> bool:
-        return self.client_verifier.verify(signed) and isinstance(signed.message, Request)
+        return self.client_verifier.verify(signed) and isinstance(signed.message, Request) and type(signed.message.timestamp) is int
 
     def is_old(self, request) -> bool:
         return request.client in self.latest_timestamps and request.timestamp <= self.latest_timestamps[request.client]
@@ -249,6 +249,12 @@ class Replica:
         if not self.is_old(request):
             self.latest_timestamps[request.client] = request.timestamp
 
+    def learn_timestamps(self, latest_timestamps):
+        for client, timestamp in latest_timestamps.items():
+            request = Request(None, timestamp, client)
+            self.remember_timestamp(request)
+            self.stop_waiting_for(request)
+    
     def stop_waiting_for(self, request):
         awaited = self.waiting_for.get(request.client)
 

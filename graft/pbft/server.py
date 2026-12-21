@@ -1,0 +1,205 @@
+import hashlib
+import queue
+import json
+import copy
+from concurrent.futures import Future
+
+from graft.pbft.messages import Reply, Request, Data, Fetch
+from graft.pbft.replica import NULL_REQUEST
+from graft.signing import SignedMessage, json_bytes
+
+CHECKPOINT_INTERVAL = 100
+MAX_REQUESTS_PER_STEP = 100
+FETCH_INTERVAL = 10
+
+def digest_of(state) -> str:
+    return hashlib.sha256(json_bytes(state)).hexdigest()
+
+
+class PbftServer:
+    def __init__(self, replica, transport, store, checkpoint_interval=CHECKPOINT_INTERVAL, fetch_interval=FETCH_INTERVAL):
+        if not 1 <= checkpoint_interval <= replica.log_size:
+            raise ValueError("The log must have room for one checkpoint interval")
+
+        self.replica = replica
+        self.transport = transport
+        self.store = store
+        self.checkpoint_interval = checkpoint_interval
+        self.latest_replies = {}
+        self.submitted = queue.Queue()
+        self.pending = []
+        self.fetch_interval = fetch_interval
+        self.fetch_ticks_remaining = 0
+        self.fetches_sent = 0
+        self.checkpoint_states = {}
+
+    def submit(self, signed) -> Future:
+        future = Future()
+        self.submitted.put((signed, future))
+        return future
+
+    def step(self):
+        self.handle_submitted()
+
+        for signed in self.transport.receive():
+            self.handle(signed)
+
+        self.multicast(self.replica.tick())
+        self.execute_committed()
+        self.fetch_missing_state()
+        self.answer_clients()
+
+    def multicast(self, messages):
+        for signed in messages:
+            for receiver in self.replica.replicas:
+                if receiver != self.replica.replica_id:
+                    self.transport.send_to(receiver, signed)
+
+    def relay(self, signed):
+        if self.replica.primary != self.replica.replica_id:
+            self.transport.send_to(self.replica.primary, signed)
+
+    def handle_submitted(self):
+        for _ in range(MAX_REQUESTS_PER_STEP):
+            try:
+                signed, future = self.submitted.get_nowait()
+            except queue.Empty:
+                return
+
+            if not self.replica.valid_request(signed):
+                if future.set_running_or_notify_cancel():
+                    future.set_result(None)
+                continue
+
+            self.pending.append((signed.message, future))
+
+            if not self.is_old(signed.message):
+                self.multicast(self.replica.handle_request(signed))
+                self.relay(signed)
+                self.execute_committed()
+
+    def handle(self, signed):
+        message = signed.message if isinstance(signed, SignedMessage) else None
+        
+        if isinstance(message, Request):
+            self.multicast(self.replica.handle_request(signed))
+        elif isinstance(message, Fetch):
+            self.handle_fetch(signed)
+        elif isinstance(message, Data):
+            self.handle_data(signed)
+        else:
+            self.multicast(self.replica.handle(signed))
+
+        self.execute_committed()
+
+    def is_old(self, request) -> bool:
+        return request.client in self.latest_replies and request.timestamp <= self.latest_replies[request.client][0]
+
+    def execute_committed(self):
+        replica = self.replica
+
+        while replica.low_watermark <= self.store.last_applied < replica.commit_index:
+            sequence_number = self.store.last_applied + 1
+            self.execute(sequence_number, replica.request_at(sequence_number))
+
+            if sequence_number % self.checkpoint_interval == 0:
+                state = self.current_state()
+                self.checkpoint_states[sequence_number] = state
+                self.multicast(replica.take_checkpoint(sequence_number, digest_of(state)))
+                
+        self.forget_old_states()
+
+    def execute(self, sequence_number, signed):
+        request = signed.message
+
+        if signed == NULL_REQUEST or self.is_old(request):
+            self.store.apply(sequence_number, None)
+            return
+
+        result = self.store.apply(sequence_number, request.operation)
+        self.latest_replies[request.client] = (request.timestamp, result)
+
+    def current_state(self) -> dict:
+        return {"store": self.store.take_snapshot(), "latest_replies": copy.deepcopy(self.latest_replies)}
+
+    def state_digest(self) -> str:
+        return digest_of(self.current_state())
+    
+    def forget_old_states(self):
+        for sequence_number in [number for number in self.checkpoint_states if number < self.replica.low_watermark]:
+            del self.checkpoint_states[sequence_number]
+            
+    def needs_state(self) -> bool:
+        return self.store.last_applied < self.replica.low_watermark
+    
+    def fetch_missing_state(self):
+        if not self.needs_state():
+            self.fetch_ticks_remaining = 0
+            return
+        
+        self.fetch_ticks_remaining -= 1
+        
+        if self.fetch_ticks_remaining > 0:
+            return
+
+        replica = self.replica
+        signers = [signed.message.sender for signed in replica.stable_checkpoint if signed.message.sender != replica.replica_id]
+        receiver = signers[self.fetches_sent % len(signers)]
+        self.fetches_sent += 1
+        self.fetch_ticks_remaining = self.fetch_interval
+        
+        self.transport.send_to(receiver, self.replica.signer.sign(Fetch(replica.replica_id, replica.low_watermark)))
+
+    def handle_fetch(self, signed):
+        fetch = signed.message
+        
+        if not self.replica.verifier.verify(signed) or fetch.sender == self.replica.replica_id:
+            return
+    
+        if type(fetch.sequence_number) is not int or fetch.sequence_number not in self.checkpoint_states:
+            return
+
+        state = self.checkpoint_states[fetch.sequence_number]
+        self.transport.send_to(fetch.sender, self.replica.signer.sign(Data(self.replica.replica_id, fetch.sequence_number, state)))
+        
+    def handle_data(self, signed):
+        data = signed.message
+        
+        if not self.needs_state() or not self.replica.verifier.verify(signed):
+            return
+
+        if data.sequence_number != self.replica.low_watermark:
+            return
+        
+        if digest_of(data.state) != self.replica.stable_checkpoint[0].message.digest:
+            return
+        
+        self.install_state(json.loads(json_bytes(data.state)))
+        
+    def install_state(self, state):
+        self.store.install_snapshot(state["store"])
+        self.latest_replies = {client: (timestamp, result) for client, (timestamp, result) in state["latest_replies"].items()}
+        self.checkpoint_states[self.replica.low_watermark] = self.current_state()
+        self.replica.learn_timestamps({client: timestamp for client, (timestamp, _) in state["latest_replies"].items()})
+        
+    def reply_to(self, request):
+        timestamp, result = self.latest_replies[request.client]
+
+        if timestamp != request.timestamp:
+            return None
+
+        return self.replica.signer.sign(Reply(self.replica.replica_id, self.replica.view, timestamp, request.client, result))
+
+    def answer_clients(self):
+        still_waiting = []
+
+        for request, future in self.pending:
+            if future.cancelled():
+                continue
+
+            if not self.is_old(request):
+                still_waiting.append((request, future))
+            elif future.set_running_or_notify_cancel():
+                future.set_result(self.reply_to(request))
+
+        self.pending = still_waiting

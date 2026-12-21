@@ -29,7 +29,7 @@ class CountingTransport(Transport):
         self.receive_calls = 0
         self.error = None
 
-    def send(self, message):
+    def send_to(self, receiver, message):
         if self.error is not None:
             raise self.error
         self.sent.append(message)

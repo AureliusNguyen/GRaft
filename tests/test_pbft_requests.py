@@ -362,6 +362,21 @@ def test_the_newest_timestamp_of_a_client_never_goes_back():
     assert primary.handle_request(FIRST) == []
 
 
+@pytest.mark.parametrize("timestamp", ["soon", "7", 1.5, None, True, [1]])
+def test_a_request_whose_timestamp_is_not_a_whole_number_is_refused_everywhere(timestamp):
+    odd = signed_request({"op": "set", "key": "x", "value": 1}, timestamp, "c1")
+    assert Verifier(CLIENT_PUBLIC_KEYS).verify(odd)
+    primary, backup = replica("a"), replica("b")
+    assert primary.handle_request(odd) == []
+    assert backup.handle_request(odd) == []
+    assert backup.waiting_for == {}
+    assert backup.handle(pre_prepare(odd)) == []
+    assert backup.pre_prepares == {}
+    assert [type(signed.message) for signed in primary.handle_request(FIRST)] == [PrePrepare]
+    assert backup.handle_request(SECOND) == []
+    assert backup.waiting_for == {"c1": SECOND}
+
+
 def test_a_request_with_a_negative_timestamp_is_new_for_a_client_never_seen_before():
     primary = replica("a")
     old = signed_request({"op": "get", "key": "x"}, -3, "c3")

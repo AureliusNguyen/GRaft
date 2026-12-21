@@ -25,7 +25,7 @@ class RecordingTransport(Transport):
         self.arriving = []
         self.sent = []
 
-    def send(self, message):
+    def send_to(self, receiver, message):
         self.sent.append(message)
 
     def receive(self):

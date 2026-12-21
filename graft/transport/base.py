@@ -7,8 +7,11 @@ class Transport(ABC):
     def stop(self):
         pass
     
-    @abstractmethod
     def send(self, message):
+        self.send_to(message.receiver, message)
+        
+    @abstractmethod
+    def send_to(self, receiver: str, message):
         ...
         
     @abstractmethod

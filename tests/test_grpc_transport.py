@@ -17,6 +17,7 @@ from graft.transport.base import Transport
 from graft.transport.grpc_protobuf.transport import GrpcTransport
 from graft.transport.grpc_protobuf.serde import to_envelope
 from tests.fakes import FakePersistence
+from tests.pbft_samples import SAMPLES
 
 HOST = "127.0.0.1"
 WAIT = 5.0
@@ -100,6 +101,30 @@ def test_the_grpc_transport_is_a_transport(transports):
 def test_every_kind_of_message_arrives_intact(transports, message):
     transports["a"].send(message)
     assert receive_all(transports["b"], 1) == [message]
+
+
+def test_send_to_carries_a_signed_pbft_message_that_names_no_receiver(transports):
+    transports["a"].send_to("b", SAMPLES["pre_prepare"])
+    transports["a"].send_to("c", SAMPLES["new_view"])
+    assert receive_all(transports["b"], 1) == [SAMPLES["pre_prepare"]]
+    assert receive_all(transports["c"], 1) == [SAMPLES["new_view"]]
+    time.sleep(FAST)
+    assert transports["a"].receive() == []
+    assert transports["b"].receive() == []
+
+
+def test_send_to_goes_to_the_named_receiver_and_not_to_the_one_inside_the_message(transports):
+    transports["a"].send_to("c", heartbeat("a", "b"))
+    assert receive_all(transports["c"], 1) == [heartbeat("a", "b")]
+    time.sleep(FAST)
+    assert transports["b"].receive() == []
+
+
+def test_send_to_a_receiver_that_is_not_a_peer_does_nothing(transports):
+    transports["a"].send_to("z", heartbeat("a", "b"))
+    transports["a"].send_to("a", heartbeat("a", "b"))
+    time.sleep(FAST)
+    assert [transport.receive() for transport in transports.values()] == [[], [], []]
 
 
 def test_a_message_reaches_only_its_receiver(transports):

@@ -58,8 +58,8 @@ class GrpcTransport(Transport):
         self.running = False
         self.grpc_server.stop(0).wait()
 
-    def send(self, message):
-        outbox = self.outboxes.get(message.receiver)
+    def send_to(self, receiver, message):
+        outbox = self.outboxes.get(receiver)
 
         if not self.running or outbox is None:
             return

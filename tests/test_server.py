@@ -20,6 +20,9 @@ class FakeTransport(Transport):
     def send(self, message):
         self.journal.append(("send", message))
 
+    def send_to(self, receiver, message):
+        self.send(message)
+
     def receive(self):
         self.receive_calls += 1
         arrived, self.arriving = self.arriving, []

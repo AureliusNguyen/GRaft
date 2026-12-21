@@ -25,8 +25,8 @@ class WatchedTransport(Transport):
         self.inner = inner
         self.after_send = after_send
 
-    def send(self, message):
-        self.inner.send(message)
+    def send_to(self, receiver, message):
+        self.inner.send_to(receiver, message)
         self.after_send(message)
 
     def receive(self):

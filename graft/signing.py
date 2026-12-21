@@ -8,9 +8,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from graft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
-from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView, Checkpoint, Request
+from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView, Checkpoint, Request, Reply, Fetch, Data
 
-MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint, Request)
+MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint, Request, Reply, Fetch, Data)
 
 @dataclass(frozen=True)
 class SignedMessage:

@@ -24,7 +24,7 @@ NEVER = 10**9
 
 
 class SilentTransport(Transport):
-    def send(self, message):
+    def send_to(self, receiver, message):
         pass
 
     def receive(self):

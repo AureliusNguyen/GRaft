@@ -125,3 +125,52 @@ def test_delayed_messages_all_arrive_within_the_maximum_delay():
     assert all(count > 0 for count in arrivals_per_step)
     network.advance()
     assert transports["b"].receive() == []
+
+
+def test_send_to_delivers_anything_to_the_receiver_that_was_named():
+    network, transports = make_network()
+    transports["a"].send_to("b", "names no receiver")
+    network.advance()
+    assert transports["a"].receive() == []
+    assert transports["c"].receive() == []
+    assert transports["b"].receive() == ["names no receiver"]
+
+
+def test_send_to_goes_to_the_named_receiver_and_not_to_the_one_inside_the_message():
+    network, transports = make_network()
+    transports["a"].send_to("c", message("a", "b"))
+    network.advance()
+    assert transports["b"].receive() == []
+    assert transports["c"].receive() == [message("a", "b")]
+
+
+def test_a_partition_blocks_the_transport_that_sends_whatever_name_the_message_carries():
+    network, transports = make_network()
+    network.partition(("a",), ("b", "c"))
+    transports["a"].send_to("b", message("c", "b"))
+    transports["c"].send_to("b", message("a", "b"))
+    network.advance()
+    assert transports["b"].receive() == [message("a", "b")]
+
+
+def test_a_message_sent_with_send_to_is_lost_when_a_partition_starts_before_it_arrives():
+    network, transports = make_network()
+    transports["a"].send_to("b", "on its way")
+    network.partition(("a",), ("b", "c"))
+    network.advance()
+    assert transports["b"].receive() == []
+
+
+def test_send_to_loses_messages_at_the_drop_rate():
+    network, transports = make_network(drop_rate=0.3)
+    for number in range(1000):
+        transports["a"].send_to("b", number)
+    network.advance()
+    assert 600 < len(transports["b"].receive()) < 800
+
+
+def test_the_network_can_be_handed_a_message_with_its_sender_and_receiver():
+    network, transports = make_network()
+    network.send("a", "b", "by hand")
+    network.advance()
+    assert transports["b"].receive() == ["by hand"]

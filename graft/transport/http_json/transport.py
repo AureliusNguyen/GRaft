@@ -40,8 +40,8 @@ class HttpJsonTransport(Transport):
         self.http_server.shutdown()
         self.http_server.server_close()
             
-    def send(self, message):
-        outbox = self.outboxes.get(message.receiver)
+    def send_to(self, receiver, message):
+        outbox = self.outboxes.get(receiver)
 
         if not self.running or outbox is None:
             return

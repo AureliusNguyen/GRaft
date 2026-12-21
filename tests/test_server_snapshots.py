@@ -41,7 +41,7 @@ class CheckingTransport(Transport):
         self.arriving = []
         self.sent = []
 
-    def send(self, message):
+    def send_to(self, receiver, message):
         saved, held = self.server.persistence.load(), state_of(self.server.node)
         assert saved == held, f"{message} was sent while the disk held {saved} and the node held {held}"
         self.sent.append(message)

@@ -59,3 +59,22 @@ class NewView:
     view_changes: tuple
     pre_prepares: tuple
 
+@dataclass(frozen=True)
+class Reply:
+    sender: str
+    view: int
+    timestamp: int
+    client: str
+    result: object
+    
+@dataclass(frozen=True)
+class Fetch:
+    sender: str
+    sequence_number: int
+
+
+@dataclass(frozen=True)
+class Data:
+    sender: str
+    sequence_number: int
+    state: dict

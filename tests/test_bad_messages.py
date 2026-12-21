@@ -195,7 +195,7 @@ class ScriptedTransport(Transport):
         self.arriving = []
         self.sent = []
 
-    def send(self, message):
+    def send_to(self, receiver, message):
         self.sent.append(message)
 
     def receive(self):
@@ -251,7 +251,8 @@ def test_a_cluster_flooded_with_forged_messages_stays_healthy_and_correct(node_i
         try:
             for step in range(40 * ELECTION_TIMEOUT):
                 for _ in range(3):
-                    cluster.network.send(forged_for(cluster, rng))
+                    forged = forged_for(cluster, rng)
+                    cluster.network.send(forged.sender, forged.receiver, forged)
                 if step % 5 == 0:
                     cluster.propose({"op": "set", "key": "x", "value": step})
                 cluster.step()
