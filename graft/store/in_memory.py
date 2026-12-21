@@ -13,7 +13,7 @@ class MemoryStore(Store):
         return self.applied_index
     
     def snapshot(self):
-        return dict(self.data)
+        return copy.deepcopy(self.data)
     
     def apply(self, index, command):
         if index <= self.applied_index:
@@ -80,11 +80,11 @@ class MemoryStore(Store):
                         return {"ok": False, "error": "Value is required"}
                     else:
                         value = command["value"]
-                        self.data[key] = value
+                        self.data[key] = copy.deepcopy(value)
                         return {"ok": True, "value": value}
                     
                 case "get":
-                    return {"ok": True, "value": self.data.get(key)}
+                    return {"ok": True, "value": copy.deepcopy(self.data.get(key))}
                     
                 case "delete":
                     return {"ok": True, "value": self.data.pop(key, None)}

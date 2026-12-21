@@ -699,3 +699,32 @@ def test_two_stores_built_by_the_same_commands_take_equal_snapshots(new_store, r
                 first = fresh
         assert first.take_snapshot() == second.take_snapshot(), f"seed {seed}"
         assert first.snapshot() == second.snapshot()
+
+
+def test_changing_a_result_does_not_change_what_is_stored(new_store):
+    store = new_store()
+    written = store.apply(1, set_command("x", {"list": [1, 2]}))
+    written["value"]["list"].append(3)
+    read = store.apply(2, get_command("x"))
+    read["value"]["list"].append(4)
+    asked = store.query(get_command("x"))
+    asked["value"]["list"].append(5)
+    assert store.snapshot() == {"x": {"list": [1, 2]}}
+    removed = store.apply(3, delete_command("x"))
+    assert removed == {"ok": True, "value": {"list": [1, 2]}}
+
+
+def test_changing_a_command_after_it_was_applied_does_not_change_what_is_stored(new_store):
+    store = new_store()
+    command = set_command("x", {"list": [1, 2]})
+    store.apply(1, command)
+    command["value"]["list"].append(3)
+    assert store.snapshot() == {"x": {"list": [1, 2]}}
+    assert store.query(get_command("x")) == {"ok": True, "value": {"list": [1, 2]}}
+
+
+def test_changing_the_data_snapshot_does_not_change_what_is_stored(new_store):
+    store = store_with(new_store, set_command("x", {"list": [1, 2]}))
+    store.snapshot()["x"]["list"].append(3)
+    store.snapshot()["y"] = 1
+    assert store.snapshot() == {"x": {"list": [1, 2]}}

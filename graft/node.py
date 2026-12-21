@@ -92,9 +92,7 @@ class RaftNode:
         self.pre_votes_received = {self.node_id}
         self.leader_id = None
         self.reset_election_timer()
-        
-        votes = []
-        
+                
         if self.has_majority(self.pre_votes_received):
             return self.start_election()
         
@@ -307,9 +305,7 @@ class RaftNode:
                 
                 if is_configuration(entry.command):
                     self.set_members(entry.command["members"], index)
-                    
-            self.refresh_members()
-    
+                        
     def restore(self, state):
         self.current_term = state.current_term
         self.voted_for = state.voted_for
@@ -423,6 +419,10 @@ class RaftNode:
         self.members = list(members)
         self.peers = [member for member in self.members if member != self.node_id]
         self.configuration_index = index
+
+        for progress in (self.acked_round, self.next_index, self.match_index):
+            for node_id in [node_id for node_id in progress if node_id not in self.peers]:
+                del progress[node_id]
 
         for peer in self.peers:
             self.acked_round.setdefault(peer, 0)

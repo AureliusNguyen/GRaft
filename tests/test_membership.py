@@ -657,3 +657,88 @@ def test_a_leader_that_removed_itself_does_not_count_itself_toward_a_read():
     assert leader.confirmed_round() < heartbeat_round
     acknowledge(leader, "c", match_index=1, heartbeat_round=heartbeat_round)
     assert leader.confirmed_round() == heartbeat_round
+
+
+def leader_again_after_losing_its_tail_and_b():
+    node = elect(make_node(peers=("b", "c", "d", "e"), non_voters=()), "b", "c")
+    for number in range(5):
+        node.propose(f"lost{number}")
+    acknowledge(node, "b")
+    assert (node.match_index["b"], node.commit_index) == (6, 0)
+    node.handle(
+        AppendEntries(
+            sender="c",
+            receiver="a",
+            term=2,
+            prev_log_index=1,
+            prev_log_term=1,
+            entries=(LogEntry(2, None), LogEntry(2, configuration("a", "c", "d", "e"))),
+            leader_commit=3,
+        )
+    )
+    assert node.members == ["a", "c", "d", "e"] and node.log.last_index == 3
+    elect(node, "c", "d")
+    acknowledge(node, "c")
+    acknowledge(node, "d")
+    assert node.commit_index == node.log.last_index == 4
+    return node
+
+
+def test_a_node_forgets_the_progress_of_a_node_that_left_the_configuration():
+    node = leader_again_after_losing_its_tail_and_b()
+    for progress in (node.match_index, node.next_index, node.acked_round):
+        assert set(progress) == {"c", "d", "e"}
+
+
+def test_a_member_that_is_added_again_starts_with_no_progress():
+    node = leader_again_after_losing_its_tail_and_b()
+    node.propose_configuration(["a", "c", "d", "e", "b"])
+    assert node.match_index["b"] == 0
+    assert node.acked_round["b"] == 0
+    assert node.next_index["b"] <= node.log.last_index + 1
+
+
+def test_an_old_acknowledgement_of_a_member_added_again_does_not_commit_the_new_configuration():
+    node = leader_again_after_losing_its_tail_and_b()
+    node.propose_configuration(["a", "c", "d", "e", "b"])
+    acknowledge(node, "c")
+    assert node.commit_index == 4
+    sent = heartbeat(node)
+    assert sent["b"].prev_log_index <= node.log.last_index
+    acknowledge(node, "d")
+    assert node.commit_index == 5
+
+
+def test_a_leader_that_removes_and_adds_a_member_again_asks_it_anew_what_it_holds():
+    leader = settled_leader()
+    leader.propose("x")
+    acknowledge(leader, "b")
+    acknowledge(leader, "c")
+    leader.propose_configuration(["a", "c"])
+    acknowledge(leader, "c")
+    assert "b" not in leader.match_index and "b" not in leader.next_index and "b" not in leader.acked_round
+    leader.propose_configuration(["a", "c", "b"])
+    assert leader.match_index["b"] == 0
+    acknowledge(leader, "c")
+    assert leader.commit_index == leader.log.last_index == 4
+
+
+def test_storing_many_entries_does_not_search_the_log_for_its_configuration_each_time():
+    node = make_node()
+    searched = []
+    entry_at = node.log.entry_at
+    node.log.entry_at = lambda index: searched.append(index) or entry_at(index)
+    give(node, *[f"command{number}" for number in range(300)])
+    give(node, "one more", configuration("a", "b", "c", "d"), "after")
+    assert node.log.last_index == 303
+    assert node.members == ["a", "b", "c", "d"]
+    assert len(searched) <= 303
+
+
+def test_a_configuration_cut_off_the_log_is_still_replaced_by_the_one_before_it():
+    node = make_node()
+    give(node, "x", configuration("a", "b", "c", "d"))
+    assert node.members == ["a", "b", "c", "d"]
+    node.handle(AppendEntries(sender="b", receiver="a", term=2, prev_log_index=1, prev_log_term=1, entries=(LogEntry(2, "y"),), leader_commit=0))
+    assert node.members == ["a", "b", "c"]
+    assert node.configuration_index == 0

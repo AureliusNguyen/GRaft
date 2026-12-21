@@ -72,7 +72,14 @@ class SQLitePersistence(Persistence):
     def open(cls, path):
         if not Path(path).exists():
             raise FileNotFoundError(f"{path} does not exist")
-        
+
+        conn = sqlite3.connect(str(path))
+        tables = {name for (name,) in conn.execute("select name from sqlite_master where type = 'table'")}
+        conn.close()
+
+        if not {"state", "entries", "snapshot"} <= tables:
+            raise ValueError(f"{path} does not hold a saved state")
+
         return cls(path)
         
     def saved_snapshot_index(self):

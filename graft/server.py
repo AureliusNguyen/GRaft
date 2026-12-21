@@ -33,13 +33,13 @@ class Server:
         messages = self.transport.receive()
         
         for message in messages:
-            resplies = self.node.handle(message)
+            replies = self.node.handle(message)
             self.save()
-            self.send_all(resplies)
+            self.send_all(replies)
         
-        tick_resplies = self.node.tick()
+        tick_replies = self.node.tick()
         self.save()
-        self.send_all(tick_resplies)
+        self.send_all(tick_replies)
         self.fail_lost()
         self.apply_commit()
         self.take_snapshot()
@@ -66,12 +66,14 @@ class Server:
         refusal = {"ok": False, "error": "repair_required", "leader": None}
 
         for term, future in self.pending.values():
-            future.set_result(refusal)
+            if not future.done():
+                future.set_result(refusal)
 
         self.pending.clear()
 
         for heartbeat_round, read_index, term, command, future in self.reading:
-            future.set_result(refusal)
+            if not future.done():
+                future.set_result(refusal)
 
         self.reading = []
         self.refuse_queue(self.submitted, refusal)

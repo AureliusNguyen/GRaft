@@ -356,3 +356,43 @@ def test_writes_and_reads_given_together_are_all_answered():
     echo(server, "b")
     server.step()
     assert later.result(timeout=0) == {"ok": True, "value": "new"}
+
+
+def break_the_store_after(server, good_queries):
+    query = server.store.query
+    calls = []
+
+    def breaking(command):
+        calls.append(command)
+        if len(calls) > good_queries:
+            raise OSError("disk gone")
+        return query(command)
+
+    server.store.query = breaking
+
+
+def test_a_store_that_fails_between_two_reads_leaves_the_first_answer_and_refuses_the_rest():
+    server = make_leader(peers=())
+    write(server, "x", "1")
+    futures = [server.read(get_command("x")) for _ in range(3)]
+    break_the_store_after(server, 1)
+    server.step()
+    assert futures[0].result(timeout=0) == {"ok": True, "value": "1"}
+    for future in futures[1:]:
+        assert future.result(timeout=0) == {"ok": False, "error": "repair_required", "leader": None}
+    assert server.failure == "OSError: disk gone"
+    assert server.status["health"] == "repair_required"
+    assert server.reading == []
+
+
+def test_after_a_store_failed_during_reads_the_server_keeps_refusing_without_raising():
+    server = make_leader(peers=())
+    write(server, "x", "1")
+    first = [server.read(get_command("x")) for _ in range(2)]
+    break_the_store_after(server, 1)
+    server.step()
+    late = [server.read(get_command("x")), server.submit(set_command("x", "2"))]
+    for _ in range(3):
+        server.step()
+    assert all(future.result(timeout=0)["error"] == "repair_required" for future in late + first[1:])
+    assert first[0].result(timeout=0) == {"ok": True, "value": "1"}

@@ -391,3 +391,36 @@ os._exit(1)
     result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=REPO, timeout=30)
     assert result.returncode == 1
     assert reopened_state(path) == SavedState(3, "b", (LogEntry(1, 5),), 4, 1, {"upto": 4})
+
+
+def test_open_refuses_an_empty_file_and_leaves_it_empty(path):
+    path.write_bytes(b"")
+    with pytest.raises(ValueError):
+        SQLitePersistence.open(path)
+    assert path.read_bytes() == b""
+
+
+def test_open_refuses_a_database_that_holds_no_saved_state_and_adds_nothing_to_it(path):
+    other = sqlite3.connect(str(path))
+    with other:
+        other.execute("create table notes (text text)")
+    other.close()
+    with pytest.raises(ValueError):
+        SQLitePersistence.open(path)
+    check = sqlite3.connect(str(path))
+    assert [name for (name,) in check.execute("select name from sqlite_master where type = 'table'")] == ["notes"]
+    check.close()
+
+
+@pytest.mark.parametrize("missing", ["state", "entries", "snapshot"])
+def test_open_refuses_a_database_that_lost_one_of_its_tables(path, missing):
+    SQLitePersistence.create(path).close()
+    damaged = sqlite3.connect(str(path))
+    with damaged:
+        damaged.execute(f"drop table {missing}")
+    damaged.close()
+    with pytest.raises(ValueError):
+        SQLitePersistence.open(path)
+    check = sqlite3.connect(str(path))
+    assert missing not in [name for (name,) in check.execute("select name from sqlite_master where type = 'table'")]
+    check.close()
