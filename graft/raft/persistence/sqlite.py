@@ -74,13 +74,38 @@ class SQLitePersistence(Persistence):
             raise FileNotFoundError(f"{path} does not exist")
 
         conn = sqlite3.connect(str(path))
-        tables = {name for (name,) in conn.execute("select name from sqlite_master where type = 'table'")}
-        conn.close()
 
-        if not {"state", "entries", "snapshot"} <= tables:
-            raise ValueError(f"{path} does not hold a saved state")
+        try:
+            damage = cls.damage_in(conn)
+        finally:
+            conn.close()
+
+        if damage is not None:
+            raise ValueError(f"{path} {damage}")
 
         return cls(path)
+
+    @staticmethod
+    def damage_in(conn):
+        tables = {name for (name,) in conn.execute("select name from sqlite_master where type = 'table'")}
+
+        if not {"state", "entries", "snapshot"} <= tables:
+            return "does not hold a saved state"
+
+        if conn.execute("select count(*) from state").fetchone()[0] != 1:
+            return "lost its term and vote"
+
+        snapshots = conn.execute("select snapshot_index from snapshot").fetchall()
+
+        if len(snapshots) != 1:
+            return "lost its snapshot record"
+
+        count, first, last = conn.execute("select count(*), min(idx), max(idx) from entries").fetchone()
+
+        if count and (first != snapshots[0][0] + 1 or last - first + 1 != count):
+            return "has a gap in its log"
+
+        return None
         
     def saved_snapshot_index(self):
         return self.conn.execute("select snapshot_index from snapshot where id = 1").fetchone()[0]
