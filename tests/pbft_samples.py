@@ -1,6 +1,6 @@
 """Keys of clients, signed requests, and signed PBFT messages of every kind, shared by the PBFT tests."""
 
-from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
 from graft.pbft.replica import NULL_REQUEST, Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
@@ -80,4 +80,24 @@ SLOTS = {
     "checkpoint": "checkpoint",
     "view_change": "view_change",
     "new_view": "new_view",
+}
+STATE = {
+    "store": {"last_applied": 4, "data": {"x": [1, {"deep": None}, 2.5, True], "y": "text"}, "requests": {"r1": [2, {"ok": True, "value": 1}]}},
+    "latest_replies": {"c1": [7, {"ok": True, "value": [1, {"deep": None}, 2.5, True]}], "c2": [8, {"ok": True, "value": None}]},
+}
+SERVER_SAMPLES = {
+    "request": REQUEST,
+    "reply": sign(Reply(sender="b", view=2, timestamp=7, client="c1", result={"ok": True, "value": [1, {"deep": None}, 2.5, True]})),
+    "reply_without_a_result": sign(Reply(sender="c", view=2**33, timestamp=2**40, client="c2", result=None)),
+    "fetch": sign(Fetch(sender="d", sequence_number=2**40)),
+    "data": sign(Data(sender="a", sequence_number=4, state=STATE)),
+    "data_of_an_empty_state": sign(Data(sender="a", sequence_number=0, state={})),
+}
+SERVER_SLOTS = {
+    "request": "request",
+    "reply": "reply",
+    "reply_without_a_result": "reply",
+    "fetch": "fetch",
+    "data": "data",
+    "data_of_an_empty_state": "data",
 }

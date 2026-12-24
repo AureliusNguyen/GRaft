@@ -200,7 +200,7 @@ def test_a_signed_message_with_nothing_in_it_is_decoded_and_then_ignored_by_a_re
     "not_signed_pbft",
     [
         prepare("c").message,
-        REQUEST,
+        REQUEST.message,
         SignedMessage(REQUEST, b"\x00" * 64),
         SignedMessage(RequestVote(sender="a", receiver="b", term=1, last_log_index=0, last_log_term=0), b"\x00" * 64),
         SignedMessage(certificate(REQUEST, 1), b"\x00" * 64),

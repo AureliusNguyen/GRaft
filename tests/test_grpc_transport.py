@@ -17,7 +17,8 @@ from graft.transport.base import Transport
 from graft.transport.grpc_protobuf.transport import GrpcTransport
 from graft.transport.grpc_protobuf.serde import to_envelope
 from tests.fakes import FakePersistence
-from tests.pbft_samples import SAMPLES
+from graft.signing import SignedMessage
+from tests.pbft_samples import SAMPLES, SERVER_SAMPLES
 
 HOST = "127.0.0.1"
 WAIT = 5.0
@@ -411,3 +412,17 @@ def test_three_nodes_elect_a_leader_over_grpc_commit_a_write_and_replace_the_lea
         for server in servers.values():
             if server.transport.running:
                 server.transport.stop()
+
+
+@pytest.mark.parametrize("name", SERVER_SAMPLES)
+def test_send_to_carries_a_request_a_reply_a_fetch_and_data(transports, name):
+    transports["a"].send_to("b", SERVER_SAMPLES[name])
+    assert receive_all(transports["b"], 1) == [SERVER_SAMPLES[name]]
+
+
+def test_a_message_that_cannot_be_serialized_is_dropped_and_later_messages_still_arrive(transports):
+    for junk in ("text", object(), SignedMessage("text", b""), SignedMessage(SERVER_SAMPLES["fetch"], b""), None):
+        transports["a"].send_to("b", junk)
+    transports["a"].send_to("b", SERVER_SAMPLES["fetch"])
+    transports["a"].send_to("b", SAMPLES["prepare"])
+    assert receive_all(transports["b"], 2) == [SERVER_SAMPLES["fetch"], SAMPLES["prepare"]]

@@ -7,12 +7,14 @@ from graft.raft.node import RaftNode, Settings
 from graft.raft.server import RaftServer
 from graft.transport.http_json.transport import HttpJsonTransport
 from graft.transport.grpc_protobuf.transport import GrpcTransport
-from graft.store.sqlite import SQLiteStore
 from graft.store.in_memory import MemoryStore
-from graft.api import ClientApi
+from graft.raft.api import RaftApi
 from graft.raft.persistence.sqlite import SQLitePersistence
-from graft.configuration import load_configuration
-
+from graft.configuration import load_cluster
+from graft.pbft.api import PbftApi
+from graft.pbft.replica import Replica
+from graft.pbft.server import PbftServer
+from graft.signing import generate_private_key, load_private_key, public_key_of, save_private_key
 
 TICK_SECONDS = 0.05
 ELECTION_TIMEOUT = 10
@@ -23,30 +25,51 @@ TRANSPORTS = {"http": HttpJsonTransport, "grpc": GrpcTransport}
 TRANSPORT = "http"
 SNAPSHOT_THRESHOLD = 1000
 PRE_VOTE = True
+PRIVATE_KEY_FILE = "private_key"
 
 def describe(node):
     return f"node_id: {node.node_id}, role: {node.role.value}, term: {node.current_term}"
 
-def create(node_id, configuration, data_dir=DATA_DIR):
+def describe_replica(replica):
+    return f"replica_id: {replica.replica_id}, view: {replica.view}"
+
+def create(node_id, cluster, data_dir=DATA_DIR):
     node_dir = Path(data_dir) / node_id
 
     if node_dir.exists() and any(node_dir.iterdir()):
         sys.exit(f"{node_dir} is not empty, node {node_id} was initialized before")
 
     node_dir.mkdir(parents=True, exist_ok=True)
-    SQLitePersistence.create(node_dir / "raft.db").close()
+
+    if cluster.protocol == "pbft":
+        private_key = generate_private_key()
+        save_private_key(node_dir / PRIVATE_KEY_FILE, private_key)
+        print(f"public_key: {public_key_of(private_key).hex()}")
+    else:
+        SQLitePersistence.create(node_dir / "raft.db").close()
+
     print(f"created node {node_id} in {node_dir}")
-    
-def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
+
+def run_forever(server, describe_state):
+    last_reported = None
+
+    while True:
+        if describe_state() != last_reported:
+            last_reported = describe_state()
+            print(f"\n{last_reported}", flush=True)
+
+        server.step()
+        time.sleep(TICK_SECONDS)
+
+def run(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
+    configuration = cluster.configuration
     node_dir = Path(data_dir) / node_id
-    
+
     try:
         persistence = SQLitePersistence.open(node_dir / "raft.db")
     except FileNotFoundError:
         sys.exit(f"node {node_id} has no saved state in {node_dir}. A new node needs to be created first.")
-        
-    peer_addresses = {peer: member.peer for peer, member in configuration.items()}
-    client_addresses = {peer: member.client for peer, member in configuration.items()}
+
     listen_host = configuration[node_id].listen
     peers = [peer for peer, member in configuration.items() if peer != node_id and not member.joining]
     non_voters = [peer for peer, member in configuration.items() if peer != node_id and member.joining]
@@ -63,23 +86,42 @@ def run(node_id, configuration, data_dir=DATA_DIR, transport_name=TRANSPORT):
         ),
         rng=random.Random(),
     )
-    transport = TRANSPORTS[transport_name](node_id=node_id, addresses=peer_addresses, listen_host=listen_host)
+    transport = TRANSPORTS[transport_name](node_id=node_id, addresses=cluster.peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())
     server = RaftServer(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)
-    # server = RaftServer(node=raft_node, transport=transport, store=SQLiteStore(node_dir / "store.db"), persistence=persistence)
 
     transport.start()
-    ClientApi(server, node_id, client_addresses, listen_host=listen_host).start()
-    last_reported = None
-    
-    while True:
-        if describe(raft_node) != last_reported:
-            last_reported = describe(raft_node)
-            print(f"\n{last_reported}", flush=True)
-        
-        server.step()
-        time.sleep(TICK_SECONDS)
-        
+    RaftApi(server, node_id, cluster.client_addresses, listen_host=listen_host).start()
+    run_forever(server, lambda: describe(raft_node))
+
+def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
+    node_dir = Path(data_dir) / replica_id
+
+    try:
+        private_key = load_private_key(node_dir / PRIVATE_KEY_FILE)
+    except FileNotFoundError:
+        sys.exit(f"replica {replica_id} has no private key in {node_dir}. A new replica needs to be created first.")
+    except ValueError:
+        sys.exit(f"the private key of replica {replica_id} in {node_dir} is damaged")
+
+    without_key = [peer for peer, public_key in cluster.public_keys.items() if public_key is None]
+
+    if without_key:
+        sys.exit(f"the cluster file has no public_key for {without_key}")
+
+    try:
+        replica = Replica(replica_id, private_key, cluster.public_keys, cluster.client_public_keys)
+    except ValueError as error:
+        sys.exit(f"cannot run replica {replica_id}: {error}")
+
+    listen_host = cluster.configuration[replica_id].listen
+    transport = TRANSPORTS[transport_name](node_id=replica_id, addresses=cluster.peer_addresses, listen_host=listen_host)
+    server = PbftServer(replica, transport, MemoryStore())
+
+    transport.start()
+    PbftApi(server, replica_id, cluster.client_addresses, listen_host=listen_host).start()
+    run_forever(server, lambda: describe_replica(replica))
+
 def main(command=None, node_id=None, cluster_file=CLUSTER_FILE, data_dir=DATA_DIR, transport_name=TRANSPORT):
     if command not in ("create", "run"):
         sys.exit(f"unknown command {command!r}, use create or run")
@@ -88,16 +130,18 @@ def main(command=None, node_id=None, cluster_file=CLUSTER_FILE, data_dir=DATA_DI
         sys.exit(f"unknown transport {transport_name!r}, use one of {list(TRANSPORTS)}")
 
     try:
-        configuration = load_configuration(cluster_file)
+        cluster = load_cluster(cluster_file)
     except (OSError, ValueError) as error:
         sys.exit(f"cannot use cluster file {cluster_file}: {error}")
 
-    if node_id not in configuration:
-        sys.exit(f"unknown node_id {node_id!r}, {cluster_file} names {list(configuration)}")
+    if node_id not in cluster.configuration:
+        sys.exit(f"unknown node_id {node_id!r}, {cluster_file} names {list(cluster.configuration)}")
 
     if command == "create":
-        create(node_id, configuration, data_dir)
+        create(node_id, cluster, data_dir)
+    elif cluster.protocol == "pbft":
+        run_replica(node_id, cluster, data_dir, transport_name)
     else:
-        run(node_id, configuration, data_dir, transport_name)
-    
+        run(node_id, cluster, data_dir, transport_name)
+
 main(*sys.argv[1:])

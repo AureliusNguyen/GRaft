@@ -38,6 +38,19 @@ class PbftServer:
         self.submitted.put((signed, future))
         return future
 
+    @property
+    def status(self) -> dict:
+        replica = self.replica
+
+        return {
+            "replica_id": replica.replica_id,
+            "view": replica.view,
+            "primary": replica.primary,
+            "low_watermark": replica.low_watermark,
+            "commit_index": replica.commit_index,
+            "last_applied": self.store.last_applied,
+        }
+
     def step(self):
         self.handle_submitted()
 

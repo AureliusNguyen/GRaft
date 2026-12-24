@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from graft.pbft.client import Client
+from graft.pbft.client.client import Client
 from graft.pbft.messages import Reply, Request
 from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, bytes_to_sign, generate_private_key, public_key_of
@@ -272,3 +272,45 @@ def test_a_client_of_one_replica_accepts_its_single_reply():
     asker.request({"op": "get", "key": "x"})
     asker.handle_reply(Signer("a", key).sign(Reply(sender="a", view=0, timestamp=1, client="c1", result=DONE)))
     assert asker.accepted_result() == DONE
+
+
+def test_a_client_may_be_told_the_timestamp_of_a_request():
+    asker = client()
+    signed = asker.request({"op": "get", "key": "x"}, 1_000)
+    assert signed.message == Request(operation={"op": "get", "key": "x"}, timestamp=1_000, client="c1")
+    assert Verifier(CLIENT_PUBLIC_KEYS).verify(signed)
+    assert asker.timestamp == 1_000
+
+
+def test_a_request_without_a_given_timestamp_follows_the_last_one():
+    asker = client()
+    asker.request({"op": "get", "key": "x"}, 1_000)
+    assert asker.request({"op": "get", "key": "x"}).message.timestamp == 1_001
+    assert asker.request({"op": "get", "key": "x"}, 5_000).message.timestamp == 5_000
+
+
+@pytest.mark.parametrize("timestamp", [1_000, 999, 1, 0, -5])
+def test_a_given_timestamp_that_is_not_later_than_the_last_one_is_refused_and_changes_nothing(timestamp):
+    asker = client()
+    asker.request({"op": "set", "key": "x", "value": 1}, 1_000)
+    asker.handle_reply(reply("a", timestamp=1_000))
+    asker.handle_reply(reply("b", timestamp=1_000))
+    with pytest.raises(ValueError):
+        asker.request({"op": "get", "key": "x"}, timestamp)
+    assert asker.timestamp == 1_000
+    assert asker.accepted_result() == DONE
+
+
+def test_a_given_timestamp_forgets_the_replies_to_the_request_before():
+    asker = client()
+    asker.request({"op": "set", "key": "x", "value": 1}, 10)
+    asker.handle_reply(reply("a", timestamp=10))
+    asker.handle_reply(reply("b", timestamp=10))
+    asker.request({"op": "get", "key": "x"}, 20)
+    assert asker.accepted_result() is None
+    asker.handle_reply(reply("a", timestamp=10))
+    asker.handle_reply(reply("b", timestamp=10))
+    assert asker.accepted_result() is None
+    asker.handle_reply(reply("c", LIE, timestamp=20))
+    asker.handle_reply(reply("d", LIE, timestamp=20))
+    assert asker.accepted_result() == LIE

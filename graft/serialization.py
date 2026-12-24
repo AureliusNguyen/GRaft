@@ -2,6 +2,7 @@ import json
 import math
 
 MAX_NESTING_DEPTH = 32
+MAX_STATE_NESTING_DEPTH = 2 * MAX_NESTING_DEPTH
 
 
 def refuse_constant(name):

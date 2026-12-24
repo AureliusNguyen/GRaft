@@ -103,5 +103,5 @@ class HttpJsonTransport(Transport):
                 connection.getresponse().read()
                 connection.close()
                 
-            except OSError:
+            except (OSError, TypeError, ValueError):
                 pass

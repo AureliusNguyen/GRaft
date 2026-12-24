@@ -57,6 +57,10 @@ message Envelope {
         SignedCheckpoint checkpoint = 11;
         SignedViewChange view_change = 12;
         SignedNewView new_view = 13;
+        SignedRequest request = 14;
+        SignedReply reply = 15;
+        SignedFetch fetch = 16;
+        SignedData data = 17;
     }
 }
 
@@ -174,6 +178,40 @@ message SignedNewView {
 }
 
 message Delivered {
+}
+
+message Reply {
+    string sender = 1;
+    int64 view = 2;
+    int64 timestamp = 3;
+    string client = 4;
+    string result = 5;
+}
+
+message SignedReply {
+    Reply message = 1;
+    bytes signature = 2;
+}
+
+message Fetch {
+    string sender = 1;
+    int64 sequence_number = 2;
+}
+
+message SignedFetch {
+    Fetch message = 1;
+    bytes signature = 2;
+}
+
+message Data {
+    string sender = 1;
+    int64 sequence_number = 2;
+    string state = 3;
+}
+
+message SignedData {
+    Data message = 1;
+    bytes signature = 2;
 }
 
 service Raft {

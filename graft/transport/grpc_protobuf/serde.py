@@ -3,8 +3,8 @@ from dataclasses import is_dataclass
 
 from graft.raft.log import LogEntry
 from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
-from graft.serialization import MAX_NESTING_DEPTH, depth_of, parse_json
-from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH, depth_of, parse_json
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
 from graft.signing import SignedMessage
 from graft.transport.grpc_protobuf import raft_pb2
 
@@ -27,9 +27,15 @@ SIGNED_FIELD_OF = {
     Checkpoint: "checkpoint",
     ViewChange: "view_change",
     NewView: "new_view",
+    Request: "request",
+    Reply: "reply",
+    Fetch: "fetch",
+    Data: "data",
 }
 
-PBFT_CLASSES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, PreparedCertificate, ViewChange, NewView)}
+PBFT_CLASSES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, PreparedCertificate, ViewChange, NewView, Reply, Fetch, Data)}
+JSON_FIELD_OF = {Request: "operation", Reply: "result", Data: "state"}
+MAX_DEPTH_OF = {Request: MAX_NESTING_DEPTH, Reply: MAX_NESTING_DEPTH, Data: MAX_STATE_NESTING_DEPTH}
 
 def to_proto(value):
     if isinstance(value, SignedMessage):
@@ -37,11 +43,15 @@ def to_proto(value):
 
         return wrapper(message=to_proto(value.message), signature=value.signature)
 
-    if isinstance(value, Request):
-        return raft_pb2.Request(operation=json.dumps(value.operation, default=bytes.hex), timestamp=value.timestamp, client=value.client)
-
     if isinstance(value, tuple):
         return [to_proto(item) for item in value]
+
+    if type(value) in JSON_FIELD_OF:
+        parts = dict(vars(value))
+        name = JSON_FIELD_OF[type(value)]
+        parts[name] = json.dumps(parts[name], default=bytes.hex)
+
+        return getattr(raft_pb2, type(value).__name__)(**parts)
 
     if is_dataclass(value):
         return getattr(raft_pb2, type(value).__name__)(**{name: to_proto(part) for name, part in vars(value).items()})
@@ -49,13 +59,16 @@ def to_proto(value):
     return value
 
 
-def parse_operation(text):
-    operation = parse_json(text)
+def parse_nested(text, cls):
+    value = parse_json(text)
 
-    if depth_of(operation) > MAX_NESTING_DEPTH:
-        raise ValueError("the operation is nested too deep")
+    if depth_of(value) > MAX_DEPTH_OF[cls]:
+        raise ValueError(f"the {JSON_FIELD_OF[cls]} is nested too deep")
 
-    return operation
+    if cls is Data and type(value) != dict:
+        raise ValueError("a state must be a JSON object")
+
+    return value
 
 
 def from_proto(inner):
@@ -76,10 +89,12 @@ def from_proto(inner):
         else:
             values[field.name] = from_proto(value)
 
-    if name == "Request":
-        values["operation"] = parse_operation(inner.operation)
+    cls = PBFT_CLASSES[name]
 
-    return PBFT_CLASSES[name](**values)
+    if cls in JSON_FIELD_OF:
+        values[JSON_FIELD_OF[cls]] = parse_nested(getattr(inner, JSON_FIELD_OF[cls]), cls)
+
+    return cls(**values)
 
 def to_envelope(message):
     if isinstance(message, SignedMessage):

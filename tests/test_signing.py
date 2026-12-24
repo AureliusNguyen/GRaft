@@ -14,7 +14,9 @@ from graft.raft.messages import (
     RequestVote,
     RequestVoteResponse,
 )
-from graft.signing import SignedMessage, Signer, Verifier, bytes_to_sign, generate_private_key, public_key_of
+import stat
+
+from graft.signing import SignedMessage, Signer, Verifier, bytes_to_sign, generate_private_key, load_private_key, public_key_of, save_private_key
 
 KEYS = {node_id: generate_private_key() for node_id in ("a", "b", "c", "d")}
 PUBLIC = {node_id: public_key_of(key) for node_id, key in KEYS.items()}
@@ -206,3 +208,43 @@ def test_only_raft_messages_have_bytes_to_sign():
             bytes_to_sign(thing)
         with pytest.raises(TypeError):
             signer().sign(thing)
+
+
+def test_a_saved_private_key_is_loaded_as_the_same_bytes(tmp_path):
+    key = generate_private_key()
+    save_private_key(tmp_path / "private_key", key)
+    assert load_private_key(tmp_path / "private_key") == key
+    assert type(load_private_key(str(tmp_path / "private_key"))) is bytes
+
+
+def test_a_private_key_is_saved_as_64_hex_digits_that_only_its_owner_can_read(tmp_path):
+    key = generate_private_key()
+    save_private_key(tmp_path / "private_key", key)
+    assert (tmp_path / "private_key").read_text() == key.hex()
+    assert stat.S_IMODE((tmp_path / "private_key").stat().st_mode) == 0o600
+
+
+def test_saving_never_replaces_a_private_key_that_is_already_there(tmp_path):
+    key = generate_private_key()
+    save_private_key(tmp_path / "private_key", key)
+    with pytest.raises(FileExistsError):
+        save_private_key(tmp_path / "private_key", generate_private_key())
+    assert load_private_key(tmp_path / "private_key") == key
+
+
+def test_a_private_key_file_may_end_with_a_new_line(tmp_path):
+    key = generate_private_key()
+    (tmp_path / "private_key").write_text(key.hex() + "\n")
+    assert load_private_key(tmp_path / "private_key") == key
+
+
+@pytest.mark.parametrize("content", ["", "not a key", "0a" * 31, "0a" * 33, "zz" * 32, "0a" * 31 + "0"])
+def test_a_private_key_file_that_does_not_hold_32_bytes_is_refused(tmp_path, content):
+    (tmp_path / "private_key").write_text(content)
+    with pytest.raises(ValueError):
+        load_private_key(tmp_path / "private_key")
+
+
+def test_a_missing_private_key_file_is_reported_as_missing(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_private_key(tmp_path / "private_key")

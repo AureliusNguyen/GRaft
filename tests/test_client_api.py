@@ -9,7 +9,8 @@ import time
 
 import pytest
 
-from graft.api import MAX_BODY_BYTES, MAX_NESTING_DEPTH, MAX_REQUEST_ID_LENGTH, ClientApi
+from graft.api import MAX_BODY_BYTES
+from graft.raft.api import MAX_NESTING_DEPTH, MAX_REQUEST_ID_LENGTH, RaftApi
 from graft.raft.log import LogEntry
 from graft.raft.messages import AppendEntries, RequestVoteResponse
 from graft.raft.node import RaftNode, Role, Settings
@@ -67,7 +68,7 @@ class Running:
         self.server = RaftServer(node, SilentTransport(), MemoryStore(), FakePersistence())
         self.addresses = free_addresses()
         self.port = self.addresses["a"][1]
-        self.api = ClientApi(self.server, "a", self.addresses, timeout_seconds=timeout_seconds)
+        self.api = RaftApi(self.server, "a", self.addresses, timeout_seconds=timeout_seconds)
         self.stepping = True
         self.thread = threading.Thread(target=self.step_forever, daemon=True)
 
@@ -327,7 +328,7 @@ def test_stop_frees_the_port(started):
     first.stop()
     with pytest.raises(OSError):
         first.request("GET", "/status")
-    again = ClientApi(first.server, "a", first.addresses)
+    again = RaftApi(first.server, "a", first.addresses)
     again.start()
     again.stop()
 
@@ -631,7 +632,7 @@ def test_the_client_port_can_listen_on_another_host_than_the_one_it_is_known_by(
     server = RaftServer(node, SilentTransport(), MemoryStore(), FakePersistence())
     addresses = free_addresses()
     port = addresses["a"][1]
-    api = ClientApi(server, "a", {**addresses, "a": ("203.0.113.9", port)}, listen_host=HOST)
+    api = RaftApi(server, "a", {**addresses, "a": ("203.0.113.9", port)}, listen_host=HOST)
     api.start()
     try:
         connection = http.client.HTTPConnection(HOST, port, timeout=5)

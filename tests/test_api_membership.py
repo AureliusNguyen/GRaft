@@ -7,7 +7,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from graft.api import ClientApi
+from graft.raft.api import RaftApi
 
 HOST = "127.0.0.1"
 
@@ -55,7 +55,7 @@ def free_addresses():
 def api():
     server = FakeServer()
     addresses = free_addresses()
-    running = ClientApi(server, "a", addresses, timeout_seconds=0.3)
+    running = RaftApi(server, "a", addresses, timeout_seconds=0.3)
     running.start()
 
     def request(method, path, body=None):

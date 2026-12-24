@@ -3,7 +3,7 @@
 import copy
 import random
 
-from graft.pbft.client import Client
+from graft.pbft.client.client import Client
 from graft.pbft.messages import Data, Reply
 from graft.pbft.replica import LOG_SIZE, Replica
 from graft.pbft.server import CHECKPOINT_INTERVAL, PbftServer

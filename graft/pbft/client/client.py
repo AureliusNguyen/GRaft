@@ -11,8 +11,14 @@ class Client:
         self.timestamp = 0
         self.results = {}
         
-    def request(self, operation):
-        self.timestamp += 1
+    def request(self, operation, timestamp=None):
+        if timestamp is None:
+            timestamp = self.timestamp + 1
+            
+        if timestamp <= self.timestamp:
+            raise ValueError("A timestamp must be later than the one before")
+        
+        self.timestamp = timestamp
         self.results = {}
         
         return self.signer.sign(Request(operation, self.timestamp, self.client_id))

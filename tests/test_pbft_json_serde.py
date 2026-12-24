@@ -166,7 +166,7 @@ def test_an_operation_nested_too_deep_is_refused_wherever_it_hides():
     "not_signed_pbft",
     [
         prepare("c").message,
-        REQUEST,
+        REQUEST.message,
         SignedMessage(REQUEST, b"\x00" * 64),
         SignedMessage(RequestVote(sender="a", receiver="b", term=1, last_log_index=0, last_log_term=0), b"\x00" * 64),
         SignedMessage(certificate(REQUEST, 1), b"\x00" * 64),

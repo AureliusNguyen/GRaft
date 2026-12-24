@@ -93,5 +93,5 @@ class GrpcTransport(Transport):
 
                 try:
                     deliver(to_envelope(message), timeout=SEND_TIMEOUT_SECONDS)
-                except grpc.RpcError:
+                except (grpc.RpcError, TypeError, ValueError):
                     pass

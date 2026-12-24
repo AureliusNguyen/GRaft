@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 
 from dataclasses import asdict, dataclass
 
@@ -26,6 +27,21 @@ def private_key_from_bytes(private_key):
         raise ValueError("A private key is 32 bytes")
 
     return Ed25519PrivateKey.from_private_bytes(private_key)
+
+def save_private_key(path, private_key):
+    file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+    with open(file_descriptor, "w") as file:
+        file.write(private_key.hex())
+        
+def load_private_key(path) -> bytes:
+    with open(path, "r") as file:
+        private_key = bytes.fromhex(file.read())
+    
+    if len(private_key) != 32:
+        raise ValueError("A private key is 32 bytes")
+    
+    return private_key
 
 def public_key_from_bytes(public_key):
     if not isinstance(public_key, bytes) or len(public_key) != 32:

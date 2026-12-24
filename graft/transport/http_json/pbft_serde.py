@@ -1,8 +1,8 @@
 import json
 from dataclasses import asdict
 
-from graft.serialization import MAX_NESTING_DEPTH, depth_of
-from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH, depth_of
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
 from graft.signing import SignedMessage
 
 
@@ -26,6 +26,12 @@ def operation(value):
 
     return value
 
+
+def state(value):
+    if type(value) != dict or depth_of(value) > MAX_STATE_NESTING_DEPTH:
+        raise ValueError("a state is an object that is not nested too deep")
+
+    return value
 
 def signature(value):
     return bytes.fromhex(text(value))
@@ -74,9 +80,12 @@ FIELDS = {
     PreparedCertificate: {"pre_prepare": signed(PrePrepare), "prepares": many(signed(Prepare))},
     ViewChange: {"sender": text, "view": whole_number, "prepared": many(record(PreparedCertificate)), "checkpoint": many(signed(Checkpoint))},
     NewView: {"sender": text, "view": whole_number, "view_changes": many(signed(ViewChange)), "pre_prepares": many(signed(PrePrepare))},
+    Reply: {"sender": text, "view": whole_number, "timestamp": whole_number, "client": text, "result": operation},
+    Fetch: {"sender": text, "sequence_number": whole_number},
+    Data: {"sender": text, "sequence_number": whole_number, "state": state},
 }
 
-SIGNED_TYPES = {cls.__name__: cls for cls in (PrePrepare, Prepare, Commit, Checkpoint, ViewChange, NewView)}
+SIGNED_TYPES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, ViewChange, NewView, Reply, Fetch, Data)}
 
 
 def serialize_signed(signed_message) -> str:
