@@ -209,21 +209,23 @@ class RaftServer:
         node = self.node
         term_and_vote = (node.current_term, node.voted_for)
         unsaved_from = node.log.unsaved_from
-        
-        if node.log.snapshot_index != self.saved_snapshot_index:
-            self.persistence.save_snapshot(node.log.snapshot_index, node.log.snapshot_term, node.snapshot)
-            self.saved_snapshot_index = node.log.snapshot_index
-                   
-        if term_and_vote == self.saved_term_and_vote and unsaved_from is None:
+        snapshot_changed = node.log.snapshot_index != self.saved_snapshot_index
+        state_changed = term_and_vote != self.saved_term_and_vote or unsaved_from is not None
+
+        if not snapshot_changed and not state_changed:
             return
 
-        if unsaved_from is None:
-            entries = ()
-        else:
-            entries = tuple(node.log.entries_from(unsaved_from))
-            
-        self.persistence.save(node.current_term, node.voted_for, unsaved_from, entries)
+        entries = () if unsaved_from is None else tuple(node.log.entries_from(unsaved_from))
+
+        with self.persistence.transaction():
+            if snapshot_changed:
+                self.persistence.save_snapshot(node.log.snapshot_index, node.log.snapshot_term, node.snapshot)
+
+            if state_changed:
+                self.persistence.save(node.current_term, node.voted_for, unsaved_from, entries)
+
         node.log.mark_saved()
+        self.saved_snapshot_index = node.log.snapshot_index
         self.saved_term_and_vote = term_and_vote
         
     def take_snapshot(self):

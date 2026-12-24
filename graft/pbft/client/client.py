@@ -1,5 +1,6 @@
 from graft.pbft.messages import Reply, Request
-from graft.signing import Signer, Verifier, json_bytes
+from graft.serialization import json_bytes
+from graft.signing import Signer, Verifier
 from collections import Counter
 
 class Client:

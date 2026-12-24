@@ -12,6 +12,10 @@ class SavedState:
     
 class Persistence(ABC):
     @abstractmethod
+    def transaction(self):
+        ...
+        
+    @abstractmethod
     def load(self) -> SavedState:
         ...
         

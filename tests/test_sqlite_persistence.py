@@ -424,3 +424,53 @@ def test_open_refuses_a_database_that_lost_one_of_its_tables(path, missing):
     check = sqlite3.connect(str(path))
     assert missing not in [name for (name,) in check.execute("select name from sqlite_master where type = 'table'")]
     check.close()
+
+
+def test_a_transaction_reaches_the_file_only_when_it_ends(path):
+    persistence = SQLitePersistence(path)
+    persistence.save(1, "a", 1, entries(1))
+    with persistence.transaction():
+        persistence.save_snapshot(10, 5, SNAPSHOT)
+        persistence.save(5, None)
+        other = sqlite3.connect(str(path))
+        assert other.execute("select current_term from state").fetchone() == (1,)
+        assert other.execute("select snapshot_index from snapshot").fetchone() == (0,)
+        other.close()
+    assert reopened_state(path) == SavedState(5, None, (), 10, 5, SNAPSHOT)
+    persistence.close()
+
+
+def test_a_save_outside_a_transaction_reaches_the_file_at_once(path):
+    persistence = SQLitePersistence(path)
+    persistence.save(1, "a", 1, entries(1))
+    assert reopened_state(path) == SavedState(1, "a", entries(1))
+    persistence.save_snapshot(1, 1, SNAPSHOT)
+    assert reopened_state(path) == SavedState(1, "a", (), 1, 1, SNAPSHOT)
+    persistence.close()
+
+
+def test_a_node_killed_while_it_saves_a_received_snapshot_comes_back_as_it_was_before(path):
+    script = """
+import os
+import random
+import sys
+from graft.raft.log import LogEntry
+from graft.raft.messages import InstallSnapshot
+from graft.raft.node import RaftNode, Settings
+from graft.raft.persistence.sqlite import SQLitePersistence
+from graft.raft.server import RaftServer
+from graft.store.in_memory import MemoryStore
+
+persistence = SQLitePersistence(sys.argv[1])
+persistence.save(1, "b", 1, (LogEntry(1, None),))
+node = RaftNode(Settings(node_id="a", peers=["b", "c"], election_timeout=10, heartbeat_interval=3), random.Random(1))
+node.restore(persistence.load())
+server = RaftServer(node, None, MemoryStore(), persistence)
+state = {"last_applied": 10, "data": {"x": 1}, "requests": {}}
+node.handle(InstallSnapshot(sender="b", receiver="a", term=5, snapshot_index=10, snapshot_term=5, snapshot=state))
+persistence.save = lambda *arguments: os._exit(7)
+server.save()
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=REPO, timeout=30)
+    assert result.returncode == 7
+    assert reopened_state(path) == SavedState(1, "b", (LogEntry(1, None),))

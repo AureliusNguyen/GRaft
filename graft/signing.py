@@ -1,4 +1,3 @@
-import json
 import hashlib
 import os
 
@@ -10,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from graft.raft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, RequestVote, RequestVoteResponse
 from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView, Checkpoint, Request, Reply, Fetch, Data
+from graft.serialization import json_bytes
 
 MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint, Request, Reply, Fetch, Data)
 
@@ -20,7 +20,6 @@ class SignedMessage:
     
 def generate_private_key() -> bytes:
     return Ed25519PrivateKey.generate().private_bytes_raw()
-
 
 def private_key_from_bytes(private_key):
     if not isinstance(private_key, bytes) or len(private_key) != 32:
@@ -49,13 +48,8 @@ def public_key_from_bytes(public_key):
 
     return Ed25519PublicKey.from_public_bytes(public_key)
 
-
 def public_key_of(private_key) -> bytes:
     return private_key_from_bytes(private_key).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-
-def json_bytes(data) -> bytes:
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=bytes.hex).encode()
-
 
 def bytes_to_sign(message) -> bytes:
     if type(message) not in MESSAGE_TYPES:

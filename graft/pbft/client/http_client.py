@@ -20,6 +20,10 @@ class HttpClient:
         self.timeout_seconds = timeout_seconds
         
     def invoke(self, operation):
+        with self.timestamps.locked():
+            return self.invoke_alone(operation)
+        
+    def invoke_alone(self, operation):
         signed = self.client.request(operation, self.timestamps.next_timestamp())
         body = serialize(signed)
         replies = queue.Queue()

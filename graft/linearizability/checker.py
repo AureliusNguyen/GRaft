@@ -1,7 +1,14 @@
 from collections import defaultdict
+from enum import Enum
 
-from graft.signing import json_bytes
+from graft.serialization import json_bytes
 
+MAX_STATES = 200_000
+
+class Verdict(Enum):
+    LINEARIZABLE = "linearizable"
+    NOT_LINEARIZABLE = "not linearizable"
+    INCONCLUSIVE = "inconclusive"
 
 def execute(value, command):
     match command["op"]:
@@ -34,7 +41,7 @@ def next_candidates(operations, linearized):
     return candidates
 
 
-def is_key_linearizable(operations) -> bool:
+def check_key(operations, max_states=MAX_STATES) -> Verdict:
     operations = sorted(operations, key=lambda operation: operation.invoked_at)
     returned = sum(1 << index for index, operation in enumerate(operations) if operation.returned_at is not None)
     waiting = [(0, None)]
@@ -44,10 +51,13 @@ def is_key_linearizable(operations) -> bool:
         linearized, value = waiting.pop()
 
         if linearized & returned == returned:
-            return True
+            return Verdict.LINEARIZABLE
 
         if (linearized, json_bytes(value)) in seen:
             continue
+
+        if len(seen) == max_states:
+            return Verdict.INCONCLUSIVE
 
         seen.add((linearized, json_bytes(value)))
 
@@ -58,13 +68,18 @@ def is_key_linearizable(operations) -> bool:
             if operation.returned_at is None or json_bytes(result) == json_bytes(operation.result):
                 waiting.append((linearized | 1 << index, next_value))
 
-    return False
+    return Verdict.NOT_LINEARIZABLE
 
 
-def non_linearizable_keys(operations) -> list:
+def is_unfinished_read(operation) -> bool:
+    return operation.command["op"] == "get" and operation.returned_at is None
+
+
+def check(operations, max_states=MAX_STATES) -> dict:
     operations_by_key = defaultdict(list)
 
     for operation in operations:
-        operations_by_key[operation.command["key"]].append(operation)
+        if not is_unfinished_read(operation):
+            operations_by_key[operation.command["key"]].append(operation)
 
-    return [key for key, of_key in operations_by_key.items() if not is_key_linearizable(of_key)]
+    return {key: check_key(key_operations, max_states) for key, key_operations in operations_by_key.items()}

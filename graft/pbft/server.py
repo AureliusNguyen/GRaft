@@ -6,7 +6,8 @@ from concurrent.futures import Future
 
 from graft.pbft.messages import Reply, Request, Data, Fetch
 from graft.pbft.replica import NULL_REQUEST
-from graft.signing import SignedMessage, json_bytes
+from graft.signing import SignedMessage
+from graft.serialization import json_bytes
 
 CHECKPOINT_INTERVAL = 100
 MAX_REQUESTS_PER_STEP = 100

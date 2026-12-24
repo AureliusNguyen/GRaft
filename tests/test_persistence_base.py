@@ -1,5 +1,7 @@
 """Persistence is the interface that everything keeping a node's term, vote and log must implement."""
 
+from contextlib import nullcontext
+
 import pytest
 
 from graft.raft.persistence.base import Persistence, SavedState
@@ -16,6 +18,9 @@ class OnlySaves(Persistence):
 
 
 class NoSnapshots(Persistence):
+    def transaction(self):
+        return nullcontext()
+
     def load(self):
         return SavedState(0, None, ())
 
@@ -23,9 +28,23 @@ class NoSnapshots(Persistence):
         return None
 
 
+class NoTransactions(Persistence):
+    def load(self):
+        return SavedState(0, None, ())
+
+    def save(self, current_term, voted_for, unsaved_from=None, entries=()):
+        return None
+
+    def save_snapshot(self, snapshot_index, snapshot_term, snapshot):
+        return None
+
+
 class Complete(Persistence):
     def __init__(self):
         self.state = SavedState(0, None, ())
+
+    def transaction(self):
+        return nullcontext()
 
     def load(self):
         return self.state
@@ -42,7 +61,7 @@ def test_the_interface_itself_cannot_be_created():
         Persistence()
 
 
-@pytest.mark.parametrize("incomplete", [OnlyLoads, OnlySaves, NoSnapshots])
+@pytest.mark.parametrize("incomplete", [OnlyLoads, OnlySaves, NoSnapshots, NoTransactions])
 def test_a_persistence_missing_a_required_part_cannot_be_created(incomplete):
     with pytest.raises(TypeError):
         incomplete()

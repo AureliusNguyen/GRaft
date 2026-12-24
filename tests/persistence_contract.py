@@ -543,3 +543,51 @@ def test_entries_can_be_saved_right_after_a_snapshot_that_replaced_the_log(new_p
     persistence.save_snapshot(2, 3, SNAPSHOT)
     persistence.save(3, None, 3, entries(3, 3, start=3))
     assert persistence.load() == SavedState(3, None, entries(3, 3, start=3), 2, 3, SNAPSHOT)
+
+
+def test_a_snapshot_and_a_save_in_one_transaction_are_both_there(new_persistence):
+    persistence = persistence_with(new_persistence, 1, "a", 1)
+    with persistence.transaction():
+        persistence.save_snapshot(10, 5, SNAPSHOT)
+        persistence.save(5, None, 11, entries(5, start=11))
+    assert persistence.load() == SavedState(5, None, entries(5, start=11), 10, 5, SNAPSHOT)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_transaction_that_fails_leaves_everything_as_it_was(new_persistence, error):
+    persistence = persistence_with(new_persistence, 1, "a", 1)
+    with pytest.raises(error):
+        with persistence.transaction():
+            persistence.save_snapshot(10, 5, SNAPSHOT)
+            persistence.save(5, None)
+            raise error
+    assert persistence.load() == SavedState(1, "a", entries(1))
+
+
+def test_a_save_that_is_refused_undoes_the_snapshot_before_it(new_persistence):
+    persistence = persistence_with(new_persistence, 3, "a", 1)
+    with pytest.raises(ValueError):
+        with persistence.transaction():
+            persistence.save_snapshot(10, 5, SNAPSHOT)
+            persistence.save(2, None)
+    assert persistence.load() == SavedState(3, "a", entries(1))
+
+
+def test_saves_work_after_a_transaction_whether_it_failed_or_not(new_persistence):
+    persistence = persistence_with(new_persistence, 1, "a", 1)
+    with pytest.raises(RuntimeError):
+        with persistence.transaction():
+            persistence.save(4, "b")
+            raise RuntimeError
+    persistence.save(2, "c")
+    with persistence.transaction():
+        persistence.save(3, "b")
+    persistence.save(3, "b", 2, entries(3, start=2))
+    assert persistence.load() == SavedState(3, "b", entries(1, 3))
+
+
+def test_an_empty_transaction_changes_nothing(new_persistence):
+    persistence = persistence_with(new_persistence, 1, "a", 1)
+    with persistence.transaction():
+        pass
+    assert persistence.load() == SavedState(1, "a", entries(1))

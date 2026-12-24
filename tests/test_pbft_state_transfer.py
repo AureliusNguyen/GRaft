@@ -7,7 +7,8 @@ import pytest
 
 from graft.pbft.messages import Checkpoint, Data, Fetch
 from graft.pbft.server import FETCH_INTERVAL, digest_of
-from graft.signing import MESSAGE_TYPES, SignedMessage, Signer, Verifier, json_bytes
+from graft.serialization import json_bytes
+from graft.signing import MESSAGE_TYPES, SignedMessage, Signer, Verifier
 from tests.pbft_samples import CLIENT_KEYS, KEYS, PUBLIC_KEYS, checkpoint, sign, signed_request
 from tests.test_pbft_server import BY_ANOTHER, ELSEWHERE, FIRST, SECOND, commit_all, committing, deliver, make_server, value_of
 

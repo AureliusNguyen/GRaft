@@ -70,7 +70,9 @@ class Replica:
         if awaited is None or awaited.message.timestamp <= signed.message.timestamp:
             self.waiting_for[signed.message.client] = signed
 
-        if any(accepted.message.digest == digest(signed) for accepted in self.pre_prepares.values()):
+        request_digest = digest(signed)
+        
+        if any(accepted.message.digest == request_digest for accepted in self.pre_prepares.values()):
             return []
 
         return self.propose(signed)

@@ -28,7 +28,6 @@ class HttpJsonTransport(Transport):
     def start(self):
         self.running = True
         host, port = self.addresses[self.node_id]
-        host, port = self.addresses[self.node_id]
         self.http_server = ThreadingHTTPServer((self.listen_host or host, port), self.make_handler())
         threading.Thread(target=self.http_server.serve_forever, args=(POLL_SECONDS, ), daemon=True).start()
 

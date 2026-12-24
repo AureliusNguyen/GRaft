@@ -7,7 +7,8 @@ import pytest
 from graft.pbft.client.client import Client
 from graft.pbft.messages import Data, Fetch, Reply, Request
 from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH
-from graft.signing import SignedMessage, Verifier, json_bytes
+from graft.serialization import json_bytes
+from graft.signing import SignedMessage, Verifier
 from graft.transport.http_json.serde import deserialize, serialize
 from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, PUBLIC_KEYS, REQUEST, SERVER_SAMPLES, STATE, sign, signed_request
 from tests.test_pbft_server import FIRST, deliver, make_server

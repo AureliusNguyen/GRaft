@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import time
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -120,6 +121,9 @@ class FakeReplicas:
 class Counting:
     def __init__(self, start=100):
         self.last = start
+
+    def locked(self):
+        return nullcontext()
 
     def next_timestamp(self):
         self.last += 1
@@ -402,3 +406,40 @@ def test_a_result_as_large_as_a_request_can_carry_is_accepted(replicas):
 
     fakes = replicas(behave, behave, behave, behave)
     assert http_client(fakes, timeout_seconds=10.0).invoke({"op": "get", "key": "x"}) == large
+
+
+def test_two_programs_of_one_client_take_turns_and_each_gets_its_own_answer(replicas, tmp_path):
+    active = []
+    overlaps = []
+
+    def echo(replica_id, signed, count):
+        if replica_id == "a":
+            overlaps.append(len(active))
+            active.append(signed)
+            time.sleep(0.1)
+            active.remove(signed)
+        return reply_of(replica_id, signed, {"ok": True, "value": signed.message.operation["value"]})
+
+    refusing_first = replicas(echo, echo, refusing, refusing)
+    results = {}
+
+    def program(number):
+        client = http_client(refusing_first, TimestampFile(tmp_path / "timestamp", clock=lambda: 0), retry_seconds=5.0, timeout_seconds=10.0)
+        results[number] = client.invoke({"op": "set", "key": "x", "value": number})
+
+    threads = [threading.Thread(target=program, args=(number,)) for number in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert results == {number: {"ok": True, "value": number} for number in range(6)}
+    assert overlaps == [0] * 6
+    timestamps = [deserialize(body).message.timestamp for body in refusing_first.received["a"]]
+    assert timestamps == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_client_that_gave_up_lets_the_next_one_in(replicas, tmp_path):
+    fakes = replicas(refusing, refusing, refusing, refusing)
+    with pytest.raises(TimeoutError):
+        http_client(fakes, TimestampFile(tmp_path / "timestamp"), timeout_seconds=0.3).invoke(SET_X)
+    assert http_client(replicas(), TimestampFile(tmp_path / "timestamp"), timeout_seconds=5.0).invoke(SET_X) == DONE

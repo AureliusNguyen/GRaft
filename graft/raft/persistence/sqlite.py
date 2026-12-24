@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from pathlib import Path
+from contextlib import contextmanager
 
 from graft.raft.log import LogEntry
 from graft.raft.persistence.base import Persistence, SavedState
@@ -17,6 +18,16 @@ class SQLitePersistence(Persistence):
             self.conn.execute("create table if not exists snapshot (id integer primary key check (id = 1), snapshot_index integer not null, snapshot_term integer not null, state text)")
             self.conn.execute("insert or ignore into snapshot values (1, 0, 0, null)")
 
+    @contextmanager
+    def transaction(self):
+        if self.conn.in_transaction:
+            yield
+            return
+        
+        with self.conn:
+            self.conn.execute("begin")
+            yield
+    
     def close(self):
         self.conn.close()
         
@@ -52,7 +63,7 @@ class SQLitePersistence(Persistence):
         if unsaved_from is not None and not first <= unsaved_from <= first + self.saved_length():
             raise ValueError("Entries would leave a gap")
         
-        with self.conn:
+        with self.transaction():
             self.conn.execute("update state set current_term = ?, voted_for = ? where id = 1", (current_term, voted_for))
 
             if unsaved_from is not None:
@@ -119,7 +130,7 @@ class SQLitePersistence(Persistence):
         agrees = held is not None and held[0] == snapshot_term
         replaces_the_log = not agrees and snapshot_index > self.saved_snapshot_index()
 
-        with self.conn:
+        with self.transaction():
             self.conn.execute("update snapshot set snapshot_index = ?, snapshot_term = ?, state = ? where id = 1", (snapshot_index, snapshot_term, text))
             self.conn.execute("delete from entries where idx <= ?", (snapshot_index,))
             

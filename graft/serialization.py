@@ -36,3 +36,6 @@ def finite_number(text):
 
 def parse_json(text):
     return json.loads(text, parse_constant=refuse_constant, parse_float=finite_number)
+
+def json_bytes(data) -> bytes:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), default=bytes.hex).encode()

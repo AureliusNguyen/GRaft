@@ -8,7 +8,8 @@ from google.protobuf.message import DecodeError
 from graft.pbft.client.client import Client
 from graft.pbft.messages import Data, Fetch, Reply
 from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH
-from graft.signing import SignedMessage, Verifier, json_bytes
+from graft.serialization import json_bytes
+from graft.signing import SignedMessage, Verifier
 from graft.transport.grpc_protobuf import raft_pb2
 from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
 from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, PUBLIC_KEYS, SERVER_SAMPLES, SERVER_SLOTS, sign, signed_request

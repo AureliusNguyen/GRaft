@@ -119,7 +119,7 @@ def test_every_command_is_a_new_process_and_still_gets_a_later_timestamp(served)
         timestamps.append(timestamp_of(folder))
     assert timestamps == sorted(set(timestamps))
     assert before <= timestamps[0] and timestamps[-1] <= time.time_ns()
-    assert sorted(path.name for path in (folder / "data" / "c1").iterdir()) == ["private_key", "timestamp"]
+    assert set(path.name for path in (folder / "data" / "c1").iterdir()) - {"timestamp.lock"} == {"private_key", "timestamp"}
     assert not (folder / "data" / "c2" / "timestamp").exists()
 
 

@@ -6,8 +6,10 @@ from itertools import permutations
 
 import pytest
 
-from graft.linearizability.checker import non_linearizable_keys
-from graft.linearizability.history import Operation
+from graft.linearizability.checker import MAX_STATES, Verdict, check
+from graft.linearizability.history import History, Operation
+
+LINEARIZABLE, NOT_LINEARIZABLE, INCONCLUSIVE = Verdict.LINEARIZABLE, Verdict.NOT_LINEARIZABLE, Verdict.INCONCLUSIVE
 
 
 def write(value, invoked_at, returned_at=None, key="x"):
@@ -64,17 +66,21 @@ REFUSED = {
 }
 
 
+def verdicts(operations):
+    return set(check(operations).values())
+
+
 @pytest.mark.parametrize("operations", ACCEPTED.values(), ids=ACCEPTED)
 def test_a_history_one_machine_could_have_given_is_accepted(operations):
-    assert non_linearizable_keys(operations) == []
+    assert verdicts(operations) <= {LINEARIZABLE}
 
 
 @pytest.mark.parametrize("operations", REFUSED.values(), ids=REFUSED)
 def test_a_history_no_single_machine_could_have_given_is_refused(operations):
-    assert non_linearizable_keys(operations) == ["x"]
+    assert check(operations) == {"x": NOT_LINEARIZABLE}
 
 
-def test_only_the_keys_that_are_wrong_are_named():
+def test_every_key_gets_its_own_verdict():
     operations = [
         write(1, 1, 2, "good"),
         write(1, 1, 2, "stale"),
@@ -83,18 +89,18 @@ def test_only_the_keys_that_are_wrong_are_named():
         read(1, 5, 6, "stale"),
         read(5, 7, 8, "made_up"),
     ]
-    assert sorted(non_linearizable_keys(operations)) == ["made_up", "stale"]
+    assert check(operations) == {"good": LINEARIZABLE, "stale": NOT_LINEARIZABLE, "made_up": NOT_LINEARIZABLE}
 
 
 def test_the_history_is_not_changed_by_checking_it():
     operations = [read(1, 3, 4), write(1, 1, 2)]
-    non_linearizable_keys(operations)
+    check(operations)
     assert operations == [read(1, 3, 4), write(1, 1, 2)]
 
 
 def test_an_operation_the_checker_does_not_know_is_an_error():
     with pytest.raises(ValueError):
-        non_linearizable_keys([Operation("c", {"op": "increment", "key": "x"}, 1, 2, {"ok": True, "value": 1})])
+        check([Operation("c", {"op": "increment", "key": "x"}, 1, 2, {"ok": True, "value": 1})])
 
 
 def gives_the_same_results(order):
@@ -138,13 +144,13 @@ def random_operation(rng):
 
 def test_small_random_histories_get_the_same_verdict_as_trying_every_order():
     rng = random.Random(7)
-    verdicts = []
+    expected_verdicts = []
     for _ in range(1500):
         operations = [random_operation(rng) for _ in range(rng.randrange(1, 6))]
         expected = by_trying_every_order(operations)
-        assert (non_linearizable_keys(operations) == []) == expected, operations
-        verdicts.append(expected)
-    assert 300 < sum(verdicts) < 1200
+        assert (verdicts(operations) <= {LINEARIZABLE}) == expected, operations
+        expected_verdicts.append(expected)
+    assert 300 < sum(expected_verdicts) < 1200
 
 
 def history_of_one_machine(rng, clients, operations_per_client, keys):
@@ -175,7 +181,7 @@ def history_of_one_machine(rng, clients, operations_per_client, keys):
 def test_a_long_history_of_one_machine_is_accepted_quickly(seed):
     operations = history_of_one_machine(random.Random(seed), clients=5, operations_per_client=600, keys=5)
     started = time.monotonic()
-    assert non_linearizable_keys(operations) == []
+    assert check(operations) == {f"k{number}": LINEARIZABLE for number in range(5)}
     assert time.monotonic() - started < 10
 
 
@@ -186,12 +192,55 @@ def test_one_stale_read_in_a_long_history_is_found_quickly(seed):
     last = max(operation.returned_at or operation.invoked_at for operation in operations)
     operations += [write("new", last + 1, last + 2, "k0"), read("old", last + 3, last + 4, "k0")]
     started = time.monotonic()
-    assert non_linearizable_keys(operations) == ["k0"]
+    assert check(operations) == {"k0": NOT_LINEARIZABLE} | {f"k{number}": LINEARIZABLE for number in range(1, 5)}
     assert time.monotonic() - started < 10
 
 
 def test_many_operations_at_the_same_time_are_refused_quickly():
     operations = [write(number, number, 100 + number) for number in range(11)] + [read("nobody wrote this", 200, 201)]
     started = time.monotonic()
-    assert non_linearizable_keys(operations) == ["x"]
+    assert check(operations) == {"x": NOT_LINEARIZABLE}
     assert time.monotonic() - started < 10
+
+
+def test_reads_that_never_returned_cost_nothing():
+    operations = [write(1, 1, 2)] + [unknown("get", 3 + number) for number in range(200)] + [read(2, 500, 501)]
+    assert check(operations, max_states=10) == {"x": NOT_LINEARIZABLE}
+
+
+def test_a_key_with_nothing_but_reads_that_never_returned_has_no_verdict():
+    assert check([unknown("get", 1)]) == {}
+
+
+def test_a_search_that_is_too_long_is_inconclusive_and_not_a_pass():
+    operations = [write(number, number) for number in range(40)] + [read("nobody wrote this", 200, 201)]
+    started = time.monotonic()
+    assert check(operations, max_states=5000) == {"x": INCONCLUSIVE}
+    assert time.monotonic() - started < 5
+
+
+def test_the_default_limit_ends_a_hopeless_search_in_reasonable_time():
+    operations = [write(number, number) for number in range(40)] + [read("nobody wrote this", 200, 201)]
+    started = time.monotonic()
+    assert verdicts(operations) == {INCONCLUSIVE}
+    assert time.monotonic() - started < 60
+    assert MAX_STATES >= 100_000
+
+
+def test_a_search_that_is_too_long_on_one_key_does_not_hide_the_verdict_on_another():
+    operations = [write(number, number) for number in range(40)] + [read("nobody wrote this", 200, 201)]
+    operations += [read(7, 1, 2, "stale"), read(None, 1, 2, "good")]
+    assert check(operations, max_states=1000) == {"x": INCONCLUSIVE, "stale": NOT_LINEARIZABLE, "good": LINEARIZABLE}
+
+
+def test_a_search_that_fits_the_limit_exactly_is_not_inconclusive():
+    assert check([read(7, 1, 2)], max_states=1) == {"x": NOT_LINEARIZABLE}
+    assert check([write(1, 1, 2), read(7, 3, 4)], max_states=2) == {"x": NOT_LINEARIZABLE}
+    assert check([write(1, 1, 2), read(7, 3, 4)], max_states=1) == {"x": INCONCLUSIVE}
+
+
+def test_a_stale_read_recorded_right_after_the_write_is_found():
+    history = History()
+    for command, value in (({"op": "set", "key": "x", "value": 1}, 1), ({"op": "set", "key": "x", "value": 2}, 2), ({"op": "get", "key": "x"}, 1)):
+        history.complete(history.invoke("c1", command), {"ok": True, "value": value})
+    assert check(history.operations()) == {"x": NOT_LINEARIZABLE}

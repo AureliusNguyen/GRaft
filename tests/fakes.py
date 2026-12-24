@@ -1,5 +1,7 @@
 """A stand-in persistence for server tests that records every save and can be told to fail."""
 
+from contextlib import contextmanager
+
 from graft.raft.persistence.base import Persistence, SavedState
 
 
@@ -9,6 +11,15 @@ class FakePersistence(Persistence):
         self.journal = journal
         self.saves = []
         self.error = None
+
+    @contextmanager
+    def transaction(self):
+        before = self.state
+        try:
+            yield
+        except BaseException:
+            self.state = before
+            raise
 
     def load(self):
         return self.state
