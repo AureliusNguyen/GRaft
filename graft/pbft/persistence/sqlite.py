@@ -1,10 +1,9 @@
 import json
-import sqlite3
 from dataclasses import asdict
-from pathlib import Path
 
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request
 from graft.pbft.persistence.base import PbftPersistence, SavedReplica
+from graft.sqlite_file import SQLiteFile
 from graft.transport.http_json.pbft_serde import many, record, signed
 
 DECODERS = {
@@ -22,9 +21,9 @@ def encode(message) -> str:
     return json.dumps(asdict(message), default=bytes.hex)
 
 
-class SQLitePbftPersistence(PbftPersistence):
+class SQLitePbftPersistence(SQLiteFile, PbftPersistence):
     def __init__(self, path):
-        self.conn = sqlite3.connect(str(path))
+        super().__init__(path)
 
         with self.conn:
             self.conn.execute("create table if not exists replica (id integer primary key check (id = 1), view integer not null, in_view_change integer not null, stable_checkpoint text not null, sent_new_view text)")
@@ -35,39 +34,13 @@ class SQLitePbftPersistence(PbftPersistence):
 
         self.saved = self.load()
 
-    @classmethod
-    def create(cls, path):
-        if Path(path).exists():
-            raise FileExistsError(f"{path} already exists")
-
-        return cls(path)
-
-    @classmethod
-    def open(cls, path):
-        if not Path(path).exists():
-            raise FileNotFoundError(f"{path} does not exist")
-
-        try:
-            cls.check(path)
-            return cls(path)
-        except (sqlite3.DatabaseError, KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"{path} is damaged: {error}")
-
     @staticmethod
-    def check(path):
-        conn = sqlite3.connect(str(path))
+    def check(conn):
+        for table in ("replica", "checkpoint_state"):
+            if conn.execute(f"select count(*) from {table}").fetchone()[0] != 1:
+                raise ValueError(f"it lost its {table} record")
 
-        try:
-            for table in ("replica", "checkpoint_state"):
-                if conn.execute(f"select count(*) from {table}").fetchone()[0] != 1:
-                    raise ValueError(f"it lost its {table} record")
-
-            conn.execute("select count(*) from messages")
-        finally:
-            conn.close()
-
-    def close(self):
-        self.conn.close()
+        conn.execute("select count(*) from messages")
 
     def load(self) -> SavedReplica:
         view, in_view_change, stable_checkpoint, sent_new_view = self.conn.execute("select view, in_view_change, stable_checkpoint, sent_new_view from replica").fetchone()

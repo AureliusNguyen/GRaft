@@ -1,6 +1,8 @@
 import random
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from graft.raft.node import RaftNode, Settings
@@ -34,6 +36,15 @@ def describe(node):
 def describe_replica(replica):
     return f"replica_id: {replica.replica_id}, view: {replica.view}"
 
+def create_raft_node(node_dir):
+    SQLitePersistence.create(node_dir / "raft.db").close()
+
+def create_replica(node_dir):
+    SQLitePbftPersistence.create(node_dir / "pbft.db").close()
+    private_key = generate_private_key()
+    save_private_key(node_dir / PRIVATE_KEY_FILE, private_key)
+    print(f"public_key: {public_key_of(private_key).hex()}")
+
 def create(node_id, cluster, data_dir=DATA_DIR):
     node_dir = Path(data_dir) / node_id
 
@@ -41,15 +52,7 @@ def create(node_id, cluster, data_dir=DATA_DIR):
         sys.exit(f"{node_dir} is not empty, node {node_id} was initialized before")
 
     node_dir.mkdir(parents=True, exist_ok=True)
-
-    if cluster.protocol == "pbft":
-        SQLitePbftPersistence.create(node_dir / "pbft.db").close()
-        private_key = generate_private_key()
-        save_private_key(node_dir / PRIVATE_KEY_FILE, private_key)
-        print(f"public_key: {public_key_of(private_key).hex()}")
-    else:
-        SQLitePersistence.create(node_dir / "raft.db").close()
-
+    PROTOCOLS[cluster.protocol].create(node_dir)
     print(f"created node {node_id} in {node_dir}")
 
 def run_forever(server, describe_state):
@@ -63,7 +66,7 @@ def run_forever(server, describe_state):
         server.step()
         time.sleep(TICK_SECONDS)
 
-def run(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
+def run_raft_node(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
     configuration = cluster.configuration
     node_dir = Path(data_dir) / node_id
 
@@ -71,6 +74,8 @@ def run(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
         persistence = SQLitePersistence.open(node_dir / "raft.db")
     except FileNotFoundError:
         sys.exit(f"node {node_id} has no saved state in {node_dir}. A new node needs to be created first.")
+    except ValueError as error:
+        sys.exit(f"cannot run node {node_id}: {error}")
 
     listen_host = configuration[node_id].listen
     peers = [peer for peer, member in configuration.items() if peer != node_id and not member.joining]
@@ -131,6 +136,16 @@ def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT
     PbftApi(server, replica_id, cluster.client_addresses, listen_host=listen_host).start()
     run_forever(server, lambda: describe_replica(replica))
 
+@dataclass(frozen=True)
+class Protocol:
+    create: Callable
+    run: Callable
+
+PROTOCOLS = {
+    "raft": Protocol(create=create_raft_node, run=run_raft_node),
+    "pbft": Protocol(create=create_replica, run=run_replica),
+}
+
 def main(command=None, node_id=None, cluster_file=CLUSTER_FILE, data_dir=DATA_DIR, transport_name=TRANSPORT):
     if command not in ("create", "run"):
         sys.exit(f"unknown command {command!r}, use create or run")
@@ -148,9 +163,7 @@ def main(command=None, node_id=None, cluster_file=CLUSTER_FILE, data_dir=DATA_DI
 
     if command == "create":
         create(node_id, cluster, data_dir)
-    elif cluster.protocol == "pbft":
-        run_replica(node_id, cluster, data_dir, transport_name)
     else:
-        run(node_id, cluster, data_dir, transport_name)
+        PROTOCOLS[cluster.protocol].run(node_id, cluster, data_dir, transport_name)
 
 main(*sys.argv[1:])

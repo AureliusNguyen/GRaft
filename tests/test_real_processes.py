@@ -378,3 +378,13 @@ def test_an_unknown_transport_is_an_error_that_names_the_known_ones(tmp_path, cl
     output = result.stdout + result.stderr
     assert "http" in output and "grpc" in output
     assert "Traceback" not in output
+
+
+def test_run_refuses_a_node_whose_saved_state_is_damaged_in_one_clear_sentence(tmp_path):
+    cluster_file = write_cluster_file(tmp_path)
+    data_dir = tmp_path / "data"
+    create_node("a", cluster_file, data_dir)
+    (data_dir / "a" / "raft.db").write_bytes(b"not a database" * 100)
+    result = run_script("run", "a", cluster_file, data_dir)
+    assert result.returncode != 0
+    assert "damaged" in result.stderr and "Traceback" not in result.stderr

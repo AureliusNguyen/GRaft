@@ -1,15 +1,14 @@
 import json
-import sqlite3
-from pathlib import Path
 from contextlib import contextmanager
 
 from graft.raft.log import LogEntry
 from graft.raft.persistence.base import Persistence, SavedState
+from graft.sqlite_file import SQLiteFile
 
 
-class SQLitePersistence(Persistence):
+class SQLitePersistence(SQLiteFile, Persistence):
     def __init__(self, path):
-        self.conn = sqlite3.connect(str(path))
+        super().__init__(path)
 
         with self.conn:
             self.conn.execute("create table if not exists state (id integer primary key check (id = 1), current_term integer not null, voted_for text)")
@@ -28,9 +27,6 @@ class SQLitePersistence(Persistence):
             self.conn.execute("begin")
             yield
     
-    def close(self):
-        self.conn.close()
-        
     def saved_term_and_vote(self):
         return self.conn.execute("select current_term, voted_for from state where id = 1").fetchone()
 
@@ -72,52 +68,21 @@ class SQLitePersistence(Persistence):
                 for index, entry in enumerate(entries, start=unsaved_from):
                     self.conn.execute("insert into entries values (?, ?, ?)", (index, entry.term, json.dumps(entry.command)))
                     
-    @classmethod
-    def create(cls, path):
-        if Path(path).exists():
-            raise FileExistsError(f"{path} already exists")
-        
-        return cls(path)
-
-    @classmethod
-    def open(cls, path):
-        if not Path(path).exists():
-            raise FileNotFoundError(f"{path} does not exist")
-
-        conn = sqlite3.connect(str(path))
-
-        try:
-            damage = cls.damage_in(conn)
-        finally:
-            conn.close()
-
-        if damage is not None:
-            raise ValueError(f"{path} {damage}")
-
-        return cls(path)
-
     @staticmethod
-    def damage_in(conn):
-        tables = {name for (name,) in conn.execute("select name from sqlite_master where type = 'table'")}
-
-        if not {"state", "entries", "snapshot"} <= tables:
-            return "does not hold a saved state"
-
+    def check(conn):
         if conn.execute("select count(*) from state").fetchone()[0] != 1:
-            return "lost its term and vote"
+            raise ValueError("it lost its term and vote")
 
         snapshots = conn.execute("select snapshot_index from snapshot").fetchall()
 
         if len(snapshots) != 1:
-            return "lost its snapshot record"
+            raise ValueError("it lost its snapshot record")
 
         count, first, last = conn.execute("select count(*), min(idx), max(idx) from entries").fetchone()
 
         if count and (first != snapshots[0][0] + 1 or last - first + 1 != count):
-            return "has a gap in its log"
+            raise ValueError("it has a gap in its log")
 
-        return None
-        
     def saved_snapshot_index(self):
         return self.conn.execute("select snapshot_index from snapshot where id = 1").fetchone()[0]
 
