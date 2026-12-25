@@ -18,13 +18,14 @@ def digest_of(state) -> str:
 
 
 class PbftServer:
-    def __init__(self, replica, transport, store, checkpoint_interval=CHECKPOINT_INTERVAL, fetch_interval=FETCH_INTERVAL):
+    def __init__(self, replica, transport, store, persistence, checkpoint_interval=CHECKPOINT_INTERVAL, fetch_interval=FETCH_INTERVAL):
         if not 1 <= checkpoint_interval <= replica.log_size:
             raise ValueError("The log must have room for one checkpoint interval")
 
         self.replica = replica
         self.transport = transport
         self.store = store
+        self.persistence = persistence
         self.checkpoint_interval = checkpoint_interval
         self.latest_replies = {}
         self.submitted = queue.Queue()
@@ -33,6 +34,14 @@ class PbftServer:
         self.fetch_ticks_remaining = 0
         self.fetches_sent = 0
         self.checkpoint_states = {}
+        self.outgoing = []
+        self.restore(persistence.load())
+        
+    def restore(self, saved):
+        self.replica.restore(saved)
+
+        if saved.checkpoint_state is not None:
+            self.install_state(saved.checkpoint_state)
 
     def submit(self, signed) -> Future:
         future = Future()
@@ -61,9 +70,20 @@ class PbftServer:
         self.multicast(self.replica.tick())
         self.execute_committed()
         self.fetch_missing_state()
+        self.save()
+        self.send_outgoing()
         self.answer_clients()
 
+    def save(self):
+        checkpoint_state = self.checkpoint_states.get(self.replica.low_watermark)
+        self.persistence.save(self.replica.state_to_save(checkpoint_state))
+
     def multicast(self, messages):
+        self.outgoing += messages
+
+    def send_outgoing(self):
+        messages, self.outgoing = self.outgoing, []
+
         for signed in messages:
             for receiver in self.replica.replicas:
                 if receiver != self.replica.replica_id:

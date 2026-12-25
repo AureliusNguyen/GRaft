@@ -4,12 +4,13 @@ import copy
 import random
 
 from graft.pbft.client.client import Client
-from graft.pbft.messages import Data, Reply
+from graft.pbft.messages import Commit, Data, NewView, PrePrepare, Prepare, Reply, ViewChange
 from graft.pbft.replica import LOG_SIZE, Replica
 from graft.pbft.server import CHECKPOINT_INTERVAL, PbftServer
 from graft.signing import SignedMessage, Signer, generate_private_key, public_key_of
 from graft.store.in_memory import MemoryStore
 from graft.transport.memory import MemoryNetwork
+from tests.pbft_fakes import FakePbftPersistence
 from tests.pbft_samples import CLIENT_IDS, CLIENT_KEYS, CLIENT_PUBLIC_KEYS
 
 VIEW_CHANGE_TIMEOUT = 40
@@ -36,7 +37,7 @@ class LyingStore(MemoryStore):
 
 
 class PbftServerCluster:
-    def __init__(self, replica_ids, seed, liars=(), drop_rate=0.0, max_delay=1, log_size=LOG_SIZE, checkpoint_interval=CHECKPOINT_INTERVAL, intruder=False, data_liars=()):
+    def __init__(self, replica_ids, seed, liars=(), drop_rate=0.0, max_delay=1, log_size=LOG_SIZE, checkpoint_interval=CHECKPOINT_INTERVAL, intruder=False, data_liars=(), new_persistence=lambda replica_id: FakePbftPersistence()):
         self.rng = random.Random(f"{seed}/cluster")
         self.network = MemoryNetwork(random.Random(f"{seed}/network"), drop_rate, max_delay)
         self.ids = sorted(replica_ids)
@@ -48,19 +49,13 @@ class PbftServerCluster:
         self.keys = {replica_id: generate_private_key() for replica_id in self.ids}
         self.public_keys = {replica_id: public_key_of(key) for replica_id, key in self.keys.items()}
         self.executed = {}
-        self.servers = {}
-        for replica_id in self.ids:
-            replica = Replica(
-                replica_id,
-                self.keys[replica_id],
-                self.public_keys,
-                CLIENT_PUBLIC_KEYS,
-                log_size=log_size,
-                view_change_timeout=VIEW_CHANGE_TIMEOUT,
-                resend_interval=RESEND_INTERVAL,
-            )
-            store = LyingStore() if replica_id in self.liars else WatchedStore(self.executed)
-            self.servers[replica_id] = PbftServer(replica, self.network.transport_for(replica_id), store, checkpoint_interval=checkpoint_interval)
+        self.log_size = log_size
+        self.checkpoint_interval = checkpoint_interval
+        self.promises = {}
+        self.latest_view = {}
+        self.network.send = self.watch_promises(self.network.send)
+        self.persistences = {replica_id: new_persistence(replica_id) for replica_id in self.ids}
+        self.servers = {replica_id: self.new_server(replica_id) for replica_id in self.ids}
         self.crashed = set()
         self.clients = {client_id: Client(client_id, CLIENT_KEYS[client_id], self.public_keys) for client_id in CLIENT_IDS}
         self.asking = {}
@@ -71,6 +66,40 @@ class PbftServerCluster:
         self.digest_seen = {replica_id: 0 for replica_id in self.ids}
         self.steps = 0
 
+    def new_server(self, replica_id):
+        replica = Replica(
+            replica_id,
+            self.keys[replica_id],
+            self.public_keys,
+            CLIENT_PUBLIC_KEYS,
+            log_size=self.log_size,
+            view_change_timeout=VIEW_CHANGE_TIMEOUT,
+            resend_interval=RESEND_INTERVAL,
+        )
+        store = LyingStore() if replica_id in self.liars else WatchedStore(self.executed)
+        transport = self.network.transport_for(replica_id)
+        return PbftServer(replica, transport, store, self.persistences[replica_id], checkpoint_interval=self.checkpoint_interval)
+
+    def watch_promises(self, send):
+        def watched(sender, receiver, signed):
+            if sender in self.ids and isinstance(signed, SignedMessage):
+                self.check_promise(sender, signed.message)
+            send(sender, receiver, signed)
+
+        return watched
+
+    def check_promise(self, sender, message):
+        if isinstance(message, (PrePrepare, Prepare, Commit)):
+            assert message.view >= self.latest_view.get(sender, 0), f"{sender} went back to view {message.view}: {message}"
+            promise = (sender, type(message), message.view, message.sequence_number)
+            assert self.promises.setdefault(promise, message.digest) == message.digest, f"{sender} contradicted itself: {message}"
+        elif isinstance(message, NewView):
+            promise = (sender, NewView, message.view)
+            assert self.promises.setdefault(promise, message) == message, f"{sender} announced view {message.view} twice"
+        elif isinstance(message, ViewChange):
+            assert message.view >= self.latest_view.get(sender, 0), f"{sender} went back to view {message.view}"
+            self.latest_view[sender] = message.view
+
     @property
     def honest(self):
         return {replica_id: server for replica_id, server in self.servers.items() if replica_id not in self.liars}
@@ -80,6 +109,11 @@ class PbftServerCluster:
 
     def crash(self, replica_id):
         self.crashed.add(replica_id)
+
+    def restart(self, replica_id):
+        self.crashed.discard(replica_id)
+        self.servers[replica_id] = self.new_server(replica_id)
+        self.digest_seen[replica_id] = 0
 
     def cut_off(self, replica_id):
         self.network.partition((replica_id,), tuple(other for other in self.ids if other != replica_id))

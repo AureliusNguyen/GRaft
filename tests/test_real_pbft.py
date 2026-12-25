@@ -156,7 +156,7 @@ def pbft_file(tmp_path_factory):
 def test_create_makes_a_private_key_prints_the_public_key_and_exits(tmp_path, pbft_file):
     result = run_script("create", "b", pbft_file, tmp_path)
     assert result.returncode == 0
-    assert files_under(tmp_path) == ["b", "b/private_key"]
+    assert files_under(tmp_path) == ["b", "b/pbft.db", "b/private_key"]
     text = (tmp_path / "b" / "private_key").read_text()
     assert re.fullmatch("[0-9a-f]{64}", text)
     assert PUBLIC_KEY_LINE.findall(result.stdout) == [public_key_of(bytes.fromhex(text)).hex()]
@@ -342,3 +342,48 @@ def test_a_pbft_cluster_does_not_touch_the_default_data_directory(replicas):
     after = sorted(str(path) for path in default.rglob("*")) if default.exists() else None
     assert after == before
     assert sorted(path.name for path in replicas.data_dir.iterdir()) == ["a", "b", "c", "d"]
+
+
+def test_run_refuses_a_replica_that_lost_its_saved_state_and_makes_no_new_one(tmp_path):
+    pbft_file, data_dir = created(tmp_path)
+    (data_dir / "a" / "pbft.db").unlink()
+    result = run_script("run", "a", pbft_file, data_dir)
+    assert result.returncode != 0
+    assert "saved state" in output_of(result) and "Traceback" not in output_of(result)
+    assert files_under(data_dir / "a") == ["private_key"]
+
+
+def test_run_refuses_a_replica_whose_saved_state_is_damaged(tmp_path):
+    pbft_file, data_dir = created(tmp_path)
+    (data_dir / "a" / "pbft.db").write_bytes(b"not a database" * 100)
+    result = run_script("run", "a", pbft_file, data_dir)
+    assert result.returncode != 0
+    assert "damaged" in output_of(result) and "Traceback" not in output_of(result)
+
+
+def restart(replicas, replica_id, transport=None):
+    replicas.nodes[replica_id] = NodeProcess(replica_id, replicas.cluster_file, replicas.data_dir, transport)
+
+
+@pytest.mark.parametrize("transport", ["http", "grpc"])
+def test_a_cluster_whose_processes_are_all_killed_comes_back_with_its_data(started, transport):
+    replicas = started(transport)
+    client = replicas.client()
+    replicas.invoke(client, SET_X)
+    replicas.kill_all()
+    for replica_id in REPLICA_IDS:
+        restart(replicas, replica_id, transport)
+    replicas.wait_until_serving()
+    assert replicas.invoke(client, {"op": "get", "key": "x"}) == {"ok": True, "value": SET_X["value"]}
+
+
+def test_a_killed_backup_comes_back_and_is_needed_when_another_one_dies(replicas):
+    client = replicas.client()
+    replicas.invoke(client, SET_X)
+    wait_for(lambda: replicas.statuses("last_applied") == dict.fromkeys(REPLICA_IDS, 1), "every replica to execute", replicas.running())
+    replicas.nodes["c"].kill()
+    restart(replicas, "c")
+    replicas.wait_until_serving()
+    wait_for(lambda: replicas.status("c")["last_applied"] == 1, "c to execute again what it had saved", replicas.running())
+    replicas.nodes["d"].kill()
+    assert replicas.invoke(client, {"op": "get", "key": "x"}) == {"ok": True, "value": SET_X["value"]}

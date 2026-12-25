@@ -18,6 +18,7 @@ from graft.signing import SignedMessage, Signer, Verifier, generate_private_key
 from graft.store.in_memory import MemoryStore
 from graft.transport.http_json.serde import deserialize, serialize
 from graft.transport.memory import MemoryNetwork
+from tests.pbft_fakes import FakePbftPersistence
 from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, PUBLIC_KEYS, prepare, signed_request
 from graft.raft.messages import RequestVote
 
@@ -48,6 +49,7 @@ class Running:
                 Replica(replica_id, KEYS[replica_id], PUBLIC_KEYS, CLIENT_PUBLIC_KEYS, view_change_timeout=NEVER),
                 self.network.transport_for(replica_id),
                 MemoryStore(),
+                FakePbftPersistence(),
             )
             for replica_id in IDS
         }
@@ -267,7 +269,7 @@ def test_the_status_follows_the_replica_and_the_store(cluster):
 
 def test_the_status_reports_the_view_and_primary_of_the_replica_and_its_low_water_mark():
     replica = Replica("c", KEYS["c"], PUBLIC_KEYS, CLIENT_PUBLIC_KEYS)
-    server = PbftServer(replica, MemoryNetwork(random.Random(0)).transport_for("c"), MemoryStore())
+    server = PbftServer(replica, MemoryNetwork(random.Random(0)).transport_for("c"), MemoryStore(), FakePbftPersistence())
     replica.view = 6
     replica.low_watermark = 100
     replica.commit_index = 140

@@ -1,5 +1,6 @@
 from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, Checkpoint
 from graft.signing import SignedMessage, Signer, Verifier, digest, public_key_of
+from graft.pbft.persistence.base import SavedReplica
 
 
 LOG_SIZE = 200
@@ -47,7 +48,39 @@ class Replica:
         self.waiting_for = {}
         self.latest_timestamps = {}
         self.sent_new_view = None
+    
+    def state_to_save(self, checkpoint_state=None) -> SavedReplica:
+        return SavedReplica(
+            view=self.view,
+            in_view_change=self.in_view_change,
+            stable_checkpoint=self.stable_checkpoint,
+            sent_new_view=self.sent_new_view,
+            pre_prepares=dict(self.pre_prepares),
+            prepares=self.own_messages(self.prepares),
+            commits=self.own_messages(self.commits),
+            prepared_certificates=dict(self.prepared_certificates),
+            committed=dict(self.committed),
+            checkpoint_state=checkpoint_state,
+        )
 
+    def own_messages(self, received) -> dict:
+        return {number: messages[self.replica_id] for number, messages in received.items() if self.replica_id in messages}
+
+    def restore(self, saved):
+        self.view = saved.view
+        self.in_view_change = saved.in_view_change
+        self.stable_checkpoint = saved.stable_checkpoint
+        self.sent_new_view = saved.sent_new_view
+        self.pre_prepares = dict(saved.pre_prepares)
+        self.prepares = {number: {self.replica_id: signed} for number, signed in saved.prepares.items()}
+        self.commits = {number: {self.replica_id: signed} for number, signed in saved.commits.items()}
+        self.prepared_certificates = dict(saved.prepared_certificates)
+        self.committed = dict(saved.committed)
+        self.low_watermark = stable_number(saved.stable_checkpoint)
+        self.sequence_number = max(self.pre_prepares, default=self.low_watermark)
+        self.commit_index = self.low_watermark
+        self.advance_commit_index()
+    
     def primary_of(self, view):
         return self.replicas[view % len(self.replicas)]
 

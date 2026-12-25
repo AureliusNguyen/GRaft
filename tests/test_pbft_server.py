@@ -11,6 +11,7 @@ from graft.pbft.server import CHECKPOINT_INTERVAL, MAX_REQUESTS_PER_STEP, PbftSe
 from graft.signing import SignedMessage, Signer, Verifier, generate_private_key, public_key_of
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
+from tests.pbft_fakes import FakePbftPersistence
 from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, PUBLIC_KEYS, checkpoint, commit, pre_prepare, prepare, signed_request
 
 NEVER = 10_000
@@ -45,7 +46,7 @@ def make_server(replica_id="b", timeout=NEVER, resend_interval=NEVER, log_size=L
     replica = Replica(
         replica_id, KEYS[replica_id], PUBLIC_KEYS, CLIENT_PUBLIC_KEYS, log_size=log_size, view_change_timeout=timeout, resend_interval=resend_interval
     )
-    return PbftServer(replica, FakeTransport(), MemoryStore(), **options)
+    return PbftServer(replica, FakeTransport(), MemoryStore(), FakePbftPersistence(), **options)
 
 
 def committing(request, sequence_number):
@@ -430,7 +431,7 @@ def test_a_server_takes_a_bounded_number_of_submitted_requests_each_step():
 def test_a_server_alone_in_its_cluster_executes_and_answers_in_the_step_that_took_the_request():
     key = generate_private_key()
     replica = Replica("a", key, {"a": public_key_of(key)}, CLIENT_PUBLIC_KEYS, view_change_timeout=NEVER, resend_interval=NEVER)
-    server = PbftServer(replica, FakeTransport(), MemoryStore())
+    server = PbftServer(replica, FakeTransport(), MemoryStore(), FakePbftPersistence())
     future = server.submit(FIRST)
     server.step()
     assert future.result(timeout=0).message.result == {"ok": True, "value": 1}

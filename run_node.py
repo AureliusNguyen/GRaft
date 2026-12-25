@@ -12,6 +12,7 @@ from graft.raft.api import RaftApi
 from graft.raft.persistence.sqlite import SQLitePersistence
 from graft.configuration import load_cluster
 from graft.pbft.api import PbftApi
+from graft.pbft.persistence.sqlite import SQLitePbftPersistence
 from graft.pbft.replica import Replica
 from graft.pbft.server import PbftServer
 from graft.signing import generate_private_key, load_private_key, public_key_of, save_private_key
@@ -42,6 +43,7 @@ def create(node_id, cluster, data_dir=DATA_DIR):
     node_dir.mkdir(parents=True, exist_ok=True)
 
     if cluster.protocol == "pbft":
+        SQLitePbftPersistence.create(node_dir / "pbft.db").close()
         private_key = generate_private_key()
         save_private_key(node_dir / PRIVATE_KEY_FILE, private_key)
         print(f"public_key: {public_key_of(private_key).hex()}")
@@ -104,6 +106,13 @@ def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT
     except ValueError:
         sys.exit(f"the private key of replica {replica_id} in {node_dir} is damaged")
 
+    try:
+        persistence = SQLitePbftPersistence.open(node_dir / "pbft.db")
+    except FileNotFoundError:
+        sys.exit(f"replica {replica_id} has no saved state in {node_dir}. A replica that lost it must not run with its old key.")
+    except ValueError as error:
+        sys.exit(f"cannot run replica {replica_id}: {error}")
+        
     without_key = [peer for peer, public_key in cluster.public_keys.items() if public_key is None]
 
     if without_key:
@@ -116,7 +125,7 @@ def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT
 
     listen_host = cluster.configuration[replica_id].listen
     transport = TRANSPORTS[transport_name](node_id=replica_id, addresses=cluster.peer_addresses, listen_host=listen_host)
-    server = PbftServer(replica, transport, MemoryStore())
+    server = PbftServer(replica, transport, MemoryStore(), persistence)
 
     transport.start()
     PbftApi(server, replica_id, cluster.client_addresses, listen_host=listen_host).start()
