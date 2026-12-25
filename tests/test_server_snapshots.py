@@ -13,6 +13,7 @@ from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.fakes import FakePersistence
+from tests.snapshots import install_whole
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -120,7 +121,7 @@ def write(server, *commands):
 
 
 def install(snapshot_index=5, snapshot_term=2, term=3, snapshot=None):
-    return InstallSnapshot(
+    return install_whole(
         sender="b",
         receiver="a",
         term=term,

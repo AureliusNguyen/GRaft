@@ -38,8 +38,10 @@ class MemoryStore(Store):
         if not isinstance(request_id, str) or request_id == "":
             return {"ok": False, "error": "Request id must be a filled string"}
 
-        if request_id in self.requests:
-            return copy.deepcopy(self.requests[request_id][1])
+        known = self.result_of(request_id)
+
+        if known is not None:
+            return known
         
         result = self.execute(command)
         self.requests[request_id] = (index,copy.deepcopy(result))
@@ -52,6 +54,13 @@ class MemoryStore(Store):
         for request_id, (applied_at, result) in list(self.requests.items()):
             if applied_at <= oldest_kept:
                 del self.requests[request_id] 
+    
+    
+    def result_of(self, request_id):
+        if request_id not in self.requests:
+            return None
+
+        return copy.deepcopy(self.requests[request_id][1])
     
     def query(self, command):
         if not isinstance(command, dict) or command.get("op") != "get" or not isinstance(command.get("key"), str):

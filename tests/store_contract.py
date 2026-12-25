@@ -728,3 +728,21 @@ def test_changing_the_data_snapshot_does_not_change_what_is_stored(new_store):
     store.snapshot()["x"]["list"].append(3)
     store.snapshot()["y"] = 1
     assert store.snapshot() == {"x": {"list": [1, 2]}}
+
+
+def test_the_result_of_a_request_is_kept_after_it_was_applied(new_store):
+    store = new_store()
+    assert store.result_of("r1") is None
+    store.apply(1, {**set_command("x", 1), "request_id": "r1"})
+    store.apply(2, {**set_command("x", 2), "request_id": "r2"})
+    assert store.result_of("r1") == {"ok": True, "value": 1}
+    assert store.result_of("r2") == {"ok": True, "value": 2}
+    assert store.result_of("r3") is None
+    assert (store.last_applied, store.snapshot()) == (2, {"x": 2})
+
+
+def test_changing_the_result_of_a_request_does_not_change_what_is_kept(new_store):
+    store = new_store()
+    store.apply(1, {**set_command("x", {"list": [1]}), "request_id": "r1"})
+    store.result_of("r1")["value"]["list"].append(2)
+    assert store.result_of("r1") == {"ok": True, "value": {"list": [1]}}

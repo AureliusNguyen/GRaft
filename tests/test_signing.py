@@ -38,7 +38,7 @@ MESSAGES = [
     ),
     AppendEntriesResponse(sender="a", receiver="b", term=5, success=True, match_index=4, heartbeat_round=3),
     InstallSnapshot(
-        sender="a", receiver="b", term=5, snapshot_index=9, snapshot_term=4, snapshot={"last_applied": 9, "data": {"x": 1}, "requests": {}}
+        sender="a", receiver="b", term=5, snapshot_index=9, snapshot_term=4, offset=0, data='{"x":1}', done=True
     ),
 ]
 
@@ -108,7 +108,7 @@ def test_a_changed_entry_or_command_is_refused():
 def test_a_changed_snapshot_is_refused():
     message = MESSAGES[6]
     signed = signer().sign(message)
-    changed = dataclasses.replace(message, snapshot={"last_applied": 9, "data": {"x": 2}, "requests": {}})
+    changed = dataclasses.replace(message, data='{"x":2}')
     assert verifier().verify(SignedMessage(changed, signed.signature)) is False
 
 

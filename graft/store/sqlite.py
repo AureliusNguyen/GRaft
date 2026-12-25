@@ -54,15 +54,20 @@ class SQLiteStore(Store):
         if not isinstance(request_id, str) or request_id == "":
             return {"ok": False, "error": "Request id must be a filled string"}
 
-        row = self.conn.execute("select result from requests where request_id = ?", (request_id,)).fetchone()
+        known = self.result_of(request_id)
 
-        if row is not None:
-            return json.loads(row[0])
+        if known is not None:
+            return known
 
         result = self.execute(command)
         self.conn.execute("insert into requests values (?, ?, ?)", (request_id, index, json.dumps(result)))
 
         return result
+    
+    def result_of(self, request_id):
+        row = self.conn.execute("select result from requests where request_id = ?", (request_id,)).fetchone()
+
+        return None if row is None else json.loads(row[0])
     
     def query(self, command):
         if not isinstance(command, dict) or command.get("op") != "get" or not isinstance(command.get("key"), str):

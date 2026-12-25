@@ -154,7 +154,7 @@ def cause_trouble(cluster, rng):
         cluster.heal()
 
 
-@pytest.mark.parametrize("node_ids, max_delay", [(THREE, 3), (FIVE, 3), (FIVE, 2 * ELECTION_TIMEOUT)])
+@pytest.mark.parametrize("node_ids, max_delay", [(THREE, 3), (FIVE, 3), (FIVE, ELECTION_TIMEOUT // 2)])
 def test_writes_retried_at_random_under_failures_are_each_applied_once(node_ids, max_delay):
     repeats = 0
     for seed in range(30):

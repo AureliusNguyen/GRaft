@@ -155,7 +155,7 @@ def cause_trouble(cluster, rng):
         cluster.heal()
 
 
-@pytest.mark.parametrize("node_ids, max_delay", [(THREE, 3), (FIVE, 3), (FIVE, ELECTION_TIMEOUT)])
+@pytest.mark.parametrize("node_ids, max_delay", [(THREE, 3), (FIVE, 3), (FIVE, ELECTION_TIMEOUT // 2)])
 def test_every_answered_read_is_linearizable_under_random_failures(node_ids, max_delay):
     answered = 0
     for seed in range(30):

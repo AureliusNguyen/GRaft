@@ -1,8 +1,14 @@
 from dataclasses import dataclass
 from enum import Enum
-from graft.raft.log import Log, LogEntry
-from graft.raft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse
 import random
+
+from graft.raft.log import Log, LogEntry
+from graft.raft.messages import RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, InstallSnapshotResponse, PreVote, PreVoteResponse
+from graft.raft.snapshot import PartialSnapshot
+from graft.serialization import json_bytes, parse_json
+
+MAX_ENTRIES_BYTES = 10**6
+SNAPSHOT_CHUNK_BYTES = 10**6
 
 class Role(Enum):
     FOLLOWER = "follower"
@@ -30,7 +36,8 @@ class Settings:
     pre_vote: bool = False
     joining: bool = False
     non_voters: tuple = ()
-
+    max_entries_bytes: int = MAX_ENTRIES_BYTES
+    snapshot_chunk_bytes: int = SNAPSHOT_CHUNK_BYTES
 
 class RaftNode:
     def __init__(self, settings: Settings, rng: random.Random):
@@ -41,6 +48,8 @@ class RaftNode:
         self.known_nodes = (set(settings.peers) | set(settings.non_voters)) - {settings.node_id}
         self.configuration_index = 0
         self.election_timeout = settings.election_timeout
+        self.max_entries_bytes = settings.max_entries_bytes
+        self.snapshot_chunk_bytes = settings.snapshot_chunk_bytes
         self.rng = rng
         self.role = Role.FOLLOWER
         self.current_term = 0
@@ -55,7 +64,12 @@ class RaftNode:
         self.leader_id = None
         self.heartbeat_round = 0
         self.acked_round = {peer: 0 for peer in self.peers}
+        self.responded = set()
+        self.quorum_ticks_remaining = settings.election_timeout
         self.snapshot = None
+        self.snapshot_text = None
+        self.snapshot_offsets = {}
+        self.partial_snapshot = None
         self.pre_vote = settings.pre_vote
         self.pre_votes_received = set()
         self.reset_election_timer()
@@ -65,24 +79,48 @@ class RaftNode:
 
     def tick(self) -> list:
         if self.role == Role.LEADER:
-            self.heartbeat_ticks_remaining -= 1
-            
-            if self.heartbeat_ticks_remaining > 0:
-                return []
-            
-            return self.send_heartbeat()
+            return self.tick_as_leader()
 
         if self.node_id not in self.members:
             return []
+
         self.ticks_remaining -= 1
-        
+
         if self.ticks_remaining > 0:
             return []
 
         if self.pre_vote:
             return self.start_pre_vote()
-        
+
         return self.start_election()
+
+    def tick_as_leader(self):
+        self.check_quorum()
+        self.heartbeat_ticks_remaining -= 1
+
+        if self.role != Role.LEADER or self.heartbeat_ticks_remaining > 0:
+            return []
+
+        return self.send_heartbeat()
+
+    def start_quorum_check(self):
+        self.responded = {self.node_id}
+        self.quorum_ticks_remaining = self.election_timeout
+
+    def check_quorum(self):
+        self.quorum_ticks_remaining -= 1
+
+        if self.quorum_ticks_remaining > 0:
+            return
+
+        for peer in set(self.snapshot_offsets) - self.responded:
+            del self.snapshot_offsets[peer]
+
+        if not self.has_majority(self.responded):
+            self.role = Role.FOLLOWER
+            self.leader_id = None
+
+        self.start_quorum_check()
     
     def has_majority(self, voters):
         return len(set(voters) & set(self.members)) * 2 > len(self.members)
@@ -184,6 +222,9 @@ class RaftNode:
             self.reset_election_timer()
             self.leader_id = self.node_id
             
+            self.start_quorum_check()
+            self.snapshot_offsets = {}
+            
             for peer in self.peers:
                 self.next_index[peer] = self.log.last_index + 1
                 self.match_index[peer] = 0
@@ -207,13 +248,49 @@ class RaftNode:
     
     def append_entries_for(self, peer) -> AppendEntries:
         if self.next_index[peer] <= self.log.snapshot_index:
-            return InstallSnapshot(sender=self.node_id, receiver=peer, term=self.current_term, snapshot_index=self.log.snapshot_index, snapshot_term=self.log.snapshot_term, snapshot=self.snapshot, heartbeat_round=self.heartbeat_round)
-        
+            return self.snapshot_chunk_for(peer)    
+            
         prev_log_index = self.next_index[peer] - 1
         prev_log_term = self.log.term_at(prev_log_index)
-        entries = tuple(self.log.entries_from(self.next_index[peer]))
+        entries = self.entries_to_send(peer)
         
         return AppendEntries(sender=self.node_id, receiver=peer, term=self.current_term, prev_log_index=prev_log_index, prev_log_term=prev_log_term, entries=entries, leader_commit=self.commit_index, heartbeat_round=self.heartbeat_round)
+    
+    def snapshot_chunk_for(self, peer) -> InstallSnapshot:
+        if self.snapshot_text is None:
+            self.snapshot_text = json_bytes(self.snapshot).decode()
+
+        offset = self.snapshot_offsets.get(peer, 0)
+        end = offset + self.snapshot_chunk_bytes
+
+        return InstallSnapshot(
+            sender=self.node_id,
+            receiver=peer,
+            term=self.current_term,
+            snapshot_index=self.log.snapshot_index,
+            snapshot_term=self.log.snapshot_term,
+            offset=offset,
+            data=self.snapshot_text[offset:end],
+            done=end >= len(self.snapshot_text),
+            heartbeat_round=self.heartbeat_round,
+        )
+
+    def is_sending_snapshot(self) -> bool:
+        return self.role == Role.LEADER and bool(self.snapshot_offsets)
+    
+    def entries_to_send(self, peer) -> tuple:
+        entries = []
+        size = 0
+
+        for entry in self.log.entries_from(self.next_index[peer]):
+            size += len(json_bytes(vars(entry)))
+
+            if entries and size > self.max_entries_bytes:
+                break
+
+            entries.append(entry)
+
+        return tuple(entries)
     
     def propose(self, command):
         if self.role != Role.LEADER:
@@ -277,18 +354,45 @@ class RaftNode:
         if message.heartbeat_round > self.heartbeat_round:
             return []
         
-        self.acked_round[message.sender] = max(self.acked_round[message.sender], message.heartbeat_round)
+        self.note_response(message)
         peer = message.sender
         
         if message.success:
             self.match_index[peer] = max(self.match_index[peer], message.match_index)
             self.next_index[peer] = self.match_index[peer] + 1
+            self.snapshot_offsets.pop(peer, None)
             self.advance_commit_index()
             
             return []
         
         self.next_index[peer] = max(self.next_index[peer] - 1, self.match_index[peer] + 1)
         return [self.append_entries_for(peer)]
+    
+    def note_response(self, message):
+        self.responded.add(message.sender)
+        self.acked_round[message.sender] = max(self.acked_round[message.sender], message.heartbeat_round)
+
+    def handle_install_snapshot_response(self, message: InstallSnapshotResponse) -> list:
+        self.catch_up(message.term)
+
+        if self.role != Role.LEADER or message.term != self.current_term:
+            return []
+
+        if message.heartbeat_round > self.heartbeat_round:
+            return []
+
+        self.note_response(message)
+        peer = message.sender
+
+        if message.snapshot_index != self.log.snapshot_index or self.next_index[peer] > self.log.snapshot_index:
+            return []
+
+        if message.offset == self.snapshot_offsets.get(peer, 0):
+            return []
+
+        self.snapshot_offsets[peer] = message.offset
+
+        return [self.snapshot_chunk_for(peer)]
     
     def store_entries(self, prev_log_index, entries):
         for offset, entry in enumerate(entries, start=1):
@@ -316,45 +420,45 @@ class RaftNode:
             self.log.append(entry)
 
         self.log.mark_saved()
-        self.snapshot = state.snapshot
+        self.set_snapshot(state.snapshot)
         self.commit_index = state.snapshot_index
         self.refresh_members()
     
     def compact(self, index, snapshot):
         members = self.members_at(index)
         self.log.compact(index)
-        self.snapshot = {**snapshot, "members": members}
-        
-    def is_believable(self, message):
-        snapshot = message.snapshot
-        
-        if message.snapshot_index < 1 or not 1 <= message.snapshot_term <= message.term:
-            return False
-        
+        self.set_snapshot({**snapshot, "members": members})
+
+    def set_snapshot(self, snapshot):
+        self.snapshot = snapshot
+        self.snapshot_text = None
+        self.snapshot_offsets = {}
+
+    def is_believable(self, snapshot, snapshot_index):
         if not isinstance(snapshot, dict) or type(snapshot.get("last_applied")) is not int:
             return False
-        
+
         data, requests = snapshot.get("data"), snapshot.get("requests")
-        
+
         if "members" in snapshot and not is_configuration({"op": "configuration", "members": snapshot["members"]}):
             return False
-        
-        if snapshot["last_applied"] != message.snapshot_index or not isinstance(data, dict) or not isinstance(requests, dict):
+
+        if snapshot["last_applied"] != snapshot_index or not isinstance(data, dict) or not isinstance(requests, dict):
             return False
-        
+
         for remembered in requests.values():
             if not isinstance(remembered, list) or len(remembered) != 2:
                 return False
-            
-            if type(remembered[0]) is not int or remembered[0] > message.snapshot_index:
+
+            if type(remembered[0]) is not int or remembered[0] > snapshot_index:
                 return False
-            
+
         return True
-        
+
     def handle_install_snapshot(self, message):
-        if not self.is_believable(message):
+        if message.snapshot_index < 1 or not 1 <= message.snapshot_term <= message.term:
             return []
-        
+
         self.catch_up(message.term)
 
         if message.term != self.current_term:
@@ -365,13 +469,42 @@ class RaftNode:
         self.leader_id = message.sender
 
         if message.snapshot_index > self.commit_index:
+            if not self.receive_chunk(message):
+                return [InstallSnapshotResponse(self.node_id, message.sender, self.current_term, message.snapshot_index, self.partial_snapshot.size, message.heartbeat_round)]
+
+            snapshot = self.take_received_snapshot()
+
+            if not self.is_believable(snapshot, message.snapshot_index):
+                return []
+
             self.log.install_snapshot(message.snapshot_index, message.snapshot_term)
-            self.snapshot = message.snapshot
+            self.set_snapshot(snapshot)
             self.commit_index = message.snapshot_index
             self.refresh_members()
 
+        self.partial_snapshot = None
+
         return [AppendEntriesResponse(self.node_id, message.sender, self.current_term, True, message.snapshot_index, message.heartbeat_round)]
-    
+
+    def receive_chunk(self, message) -> bool:
+        source = (message.term, message.snapshot_index)
+
+        if self.partial_snapshot is None or self.partial_snapshot.source != source:
+            self.partial_snapshot = PartialSnapshot(source)
+
+        self.partial_snapshot.add(message.offset, message.data)
+
+        return message.done and self.partial_snapshot.size == message.offset + len(message.data)
+
+    def take_received_snapshot(self):
+        text = self.partial_snapshot.text()
+        self.partial_snapshot = None
+
+        try:
+            return parse_json(text)
+        except (ValueError, RecursionError):
+            return None    
+        
     def start_read(self):
         if self.role != Role.LEADER:
             return None
@@ -395,11 +528,12 @@ class RaftNode:
         AppendEntries: handle_append_entries,
         AppendEntriesResponse: handle_append_entries_response,
         InstallSnapshot: handle_install_snapshot,
+        InstallSnapshotResponse: handle_install_snapshot_response,
         PreVote: handle_pre_vote,
         PreVoteResponse: handle_pre_vote_response,
     }
     
-    REPLIES = (RequestVoteResponse, PreVoteResponse, AppendEntriesResponse)
+    REPLIES = (RequestVoteResponse, PreVoteResponse, AppendEntriesResponse, InstallSnapshotResponse)
 
     def handle(self, message) -> list:
         handler = self.HANDLERS.get(type(message))
@@ -420,7 +554,7 @@ class RaftNode:
         self.peers = [member for member in self.members if member != self.node_id]
         self.configuration_index = index
 
-        for progress in (self.acked_round, self.next_index, self.match_index):
+        for progress in (self.acked_round, self.next_index, self.match_index, self.snapshot_offsets):
             for node_id in [node_id for node_id in progress if node_id not in self.peers]:
                 del progress[node_id]
 

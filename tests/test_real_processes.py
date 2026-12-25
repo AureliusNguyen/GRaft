@@ -1,6 +1,7 @@
 """Three separate processes are created once, elect a leader, replace it when it is killed, and take it back as a follower."""
 
 import json
+import random
 import re
 import socket
 import subprocess
@@ -16,16 +17,26 @@ SCRIPT = REPO / "run_node.py"
 NODE_IDS = ("a", "b", "c")
 STATE_LINE = re.compile(r"^node_id: (\w+), role: (follower|candidate|leader), term: (\d+)$")
 WAIT = 20.0
+PORTS_NOT_GIVEN_TO_CONNECTIONS = range(20000, 32000)
+
+
+def can_bind(port):
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
 
 
 def free_ports(count):
-    probes = [socket.socket() for _ in range(count)]
-    for probe in probes:
-        probe.bind(("127.0.0.1", 0))
-    ports = [probe.getsockname()[1] for probe in probes]
-    for probe in probes:
-        probe.close()
-    return ports
+    ports = []
+    for port in random.sample(PORTS_NOT_GIVEN_TO_CONNECTIONS, len(PORTS_NOT_GIVEN_TO_CONNECTIONS)):
+        if can_bind(port):
+            ports.append(port)
+        if len(ports) == count:
+            return ports
+    pytest.fail(f"fewer than {count} ports are free")
 
 
 def write_cluster_file(folder, node_ids=NODE_IDS, listen=None):

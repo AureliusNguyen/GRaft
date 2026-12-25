@@ -4,6 +4,11 @@ from graft.raft.node import Role, is_configuration
 
 MAX_PROPOSALS_PER_STEP = 100
 
+def request_id_of(command):
+    request_id = command.get("request_id") if isinstance(command, dict) else None
+
+    return request_id if isinstance(request_id, str) else None
+
 class RaftServer:
     def __init__(self, node, transport, store, persistence, snapshot_threshold=None):
         self.node = node
@@ -11,6 +16,7 @@ class RaftServer:
         self.store = store
         self.submitted = queue.Queue()
         self.pending = {}
+        self.in_progress = {}
         self.persistence = persistence
         saved = persistence.load()
         self.saved_term_and_vote = (saved.current_term, saved.voted_for)
@@ -170,13 +176,32 @@ class RaftServer:
             if not future.set_running_or_notify_cancel():
                 continue
             
-            index = self.node.propose(command)
-            
-            if index is None:
+            if self.node.role != Role.LEADER:
                 future.set_result(self.refusal("not_leader"))
-            else:
-                self.pending[index] = (self.node.current_term, future)
-                
+            elif not self.answer_retry(request_id_of(command), future):
+                self.pending[self.node.propose(command)] = (self.node.current_term, future)
+                self.remember_request(request_id_of(command), future)
+    
+    def answer_retry(self, request_id, future) -> bool:
+        if request_id is None:
+            return False
+
+        if request_id in self.in_progress:
+            self.in_progress[request_id].add_done_callback(lambda first: future.set_result(first.result()))
+            return True
+
+        result = self.store.result_of(request_id)
+
+        if result is not None:
+            future.set_result(result)
+
+        return result is not None
+
+    def remember_request(self, request_id, future):
+        if request_id is not None:
+            self.in_progress[request_id] = future
+            future.add_done_callback(lambda first: self.in_progress.pop(request_id))
+    
     def fail_lost(self):    
         for index, (term, future) in list(self.pending.items()):
             if index <= self.node.log.snapshot_index:
@@ -229,7 +254,7 @@ class RaftServer:
         self.saved_term_and_vote = term_and_vote
         
     def take_snapshot(self):
-        if self.snapshot_threshold is None:
+        if self.snapshot_threshold is None or self.node.is_sending_snapshot():
             return
 
         index = self.store.last_applied

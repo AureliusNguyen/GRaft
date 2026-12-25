@@ -5,7 +5,7 @@ import random
 import pytest
 
 from graft.raft.log import LogEntry
-from graft.raft.messages import RequestVote, RequestVoteResponse
+from graft.raft.messages import AppendEntriesResponse, RequestVote, RequestVoteResponse
 from graft.raft.node import RaftNode, Role, Settings
 
 TIMEOUT = 10
@@ -240,8 +240,10 @@ def test_leader_stays_leader_when_more_votes_arrive():
 def test_leader_does_not_start_elections():
     for seed in range(30):
         node = make_leader(seed)
+        answer = AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0)
         for _ in range(5 * TIMEOUT):
             assert isinstance(node.tick(), list)
+            node.handle(answer)
             assert node.role == Role.LEADER, f"seed {seed}"
             assert node.current_term == 1, f"seed {seed}"
 

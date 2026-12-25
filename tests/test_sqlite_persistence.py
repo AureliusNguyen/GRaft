@@ -451,6 +451,7 @@ def test_a_save_outside_a_transaction_reaches_the_file_at_once(path):
 
 def test_a_node_killed_while_it_saves_a_received_snapshot_comes_back_as_it_was_before(path):
     script = """
+import json
 import os
 import random
 import sys
@@ -467,7 +468,7 @@ node = RaftNode(Settings(node_id="a", peers=["b", "c"], election_timeout=10, hea
 node.restore(persistence.load())
 server = RaftServer(node, None, MemoryStore(), persistence)
 state = {"last_applied": 10, "data": {"x": 1}, "requests": {}}
-node.handle(InstallSnapshot(sender="b", receiver="a", term=5, snapshot_index=10, snapshot_term=5, snapshot=state))
+node.handle(InstallSnapshot(sender="b", receiver="a", term=5, snapshot_index=10, snapshot_term=5, offset=0, data=json.dumps(state), done=True))
 persistence.save = lambda *arguments: os._exit(7)
 server.save()
 """

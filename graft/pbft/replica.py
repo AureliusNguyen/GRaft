@@ -65,11 +65,7 @@ class Replica:
         if not self.valid_request(signed) or self.is_old(signed.message):
             return []
 
-        awaited = self.waiting_for.get(signed.message.client)
-
-        if awaited is None or awaited.message.timestamp <= signed.message.timestamp:
-            self.waiting_for[signed.message.client] = signed
-
+        self.wait_for(signed)
         request_digest = digest(signed)
         
         if any(accepted.message.digest == request_digest for accepted in self.pre_prepares.values()):
@@ -263,9 +259,32 @@ class Replica:
         if awaited is None or awaited.message.timestamp > request.timestamp:
             return
 
-        del self.waiting_for[request.client]
-        self.timeout = self.view_change_timeout
-        self.restart_timer()
+        if request.client == self.oldest_waiting_client():
+            self.timeout = self.view_change_timeout
+
+        self.remove_waiting(request.client)
+
+    def oldest_waiting_client(self):
+        return next(iter(self.waiting_for), None)
+
+    def wait_for(self, signed):
+        request = signed.message
+        awaited = self.waiting_for.get(request.client)
+
+        if awaited is not None and awaited.message.timestamp > request.timestamp:
+            return
+
+        if awaited is not None and awaited.message.timestamp < request.timestamp:
+            self.remove_waiting(request.client)
+
+        self.waiting_for[request.client] = signed
+
+    def remove_waiting(self, client):
+        was_oldest = client == self.oldest_waiting_client()
+        del self.waiting_for[client]
+
+        if was_oldest and not self.in_view_change:
+            self.restart_timer()
 
     def is_ahead(self, view) -> bool:
         return view > self.view or (view == self.view and self.in_view_change)

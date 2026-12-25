@@ -173,7 +173,7 @@ def test_the_majority_replaces_an_isolated_leader():
         assert cluster.run_until(majority_has_a_new_leader, SETTLE), f"seed {seed}"
         [new_leader] = [leader for leader in cluster.leaders() if leader != old_leader]
         assert cluster.nodes[new_leader].current_term > old_term
-        assert cluster.nodes[old_leader].current_term == old_term
+        assert cluster.run_until(lambda: cluster.leaders() == [new_leader], SETTLE), f"seed {seed}"
 
         cluster.heal()
         assert cluster.run_until(cluster.is_stable, SETTLE), f"seed {seed}"

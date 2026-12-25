@@ -8,7 +8,7 @@ import grpc
 import pytest
 
 from graft.raft.log import LogEntry
-from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, InstallSnapshot, RequestVote, RequestVoteResponse
 from graft.raft.node import RaftNode, Role, Settings
 from graft.raft.server import RaftServer
 from graft.store.in_memory import MemoryStore
@@ -426,3 +426,30 @@ def test_a_message_that_cannot_be_serialized_is_dropped_and_later_messages_still
     transports["a"].send_to("b", SERVER_SAMPLES["fetch"])
     transports["a"].send_to("b", SAMPLES["prepare"])
     assert receive_all(transports["b"], 2) == [SERVER_SAMPLES["fetch"], SAMPLES["prepare"]]
+
+
+def test_a_message_far_larger_than_the_default_grpc_limit_arrives(transports):
+    message = InstallSnapshot("a", "b", 1, 6, 1, 0, "x" * 6_000_000, True)
+    transports["a"].send(message)
+    assert receive_all(transports["b"], 1) == [message]
+
+
+def test_a_follower_that_missed_many_large_writes_catches_up_over_grpc(addresses):
+    servers = make_real_cluster(addresses, seed=1)
+    try:
+        assert run_until(servers, lambda: is_stable(servers)), "no stable leader over gRPC"
+        [leader] = leaders(servers)
+        late = next(node_id for node_id in servers if node_id != leader)
+        others = {node_id: server for node_id, server in servers.items() if node_id != late}
+        servers[late].transport.stop()
+        for number in range(6):
+            written = servers[leader].submit({"op": "set", "key": f"k{number}", "value": "x" * 900_000})
+            assert run_until(others, written.done), "a large write was not committed over gRPC"
+        servers[late].transport = GrpcTransport(late, addresses)
+        servers[late].transport.start()
+        assert run_until(servers, lambda: len(servers[late].store.snapshot()) == 6), "the late follower never caught up"
+        assert servers[late].store.snapshot() == servers[leader].store.snapshot()
+    finally:
+        for server in servers.values():
+            if server.transport.running:
+                server.transport.stop()

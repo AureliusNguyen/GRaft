@@ -8,7 +8,7 @@ from google.protobuf.message import DecodeError
 
 from graft.serialization import MAX_NESTING_DEPTH
 from graft.raft.log import LogEntry
-from graft.raft.messages import AppendEntries, InstallSnapshot, RequestVote
+from graft.raft.messages import AppendEntries, RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.grpc_protobuf import raft_pb2
@@ -165,14 +165,6 @@ def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_ref
 def test_a_raft_command_with_a_number_that_is_not_a_real_number_is_refused(command):
     envelope = to_envelope(AppendEntries("a", "b", 1, 0, 0, (LogEntry(1, {"op": "get"}),), 0))
     envelope.append_entries.entries[0].command = command
-    with pytest.raises(ValueError):
-        from_envelope(envelope)
-
-
-@pytest.mark.parametrize("snapshot", ['{"a": NaN}', '{"a": [Infinity]}', '{"a": 1e999}'])
-def test_a_raft_snapshot_with_a_number_that_is_not_a_real_number_is_refused(snapshot):
-    envelope = to_envelope(InstallSnapshot("a", "b", 1, 3, 1, {"a": 1}))
-    envelope.install_snapshot.snapshot = snapshot
     with pytest.raises(ValueError):
         from_envelope(envelope)
 

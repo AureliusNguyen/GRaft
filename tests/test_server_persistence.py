@@ -273,7 +273,8 @@ def test_an_idle_leader_is_not_saved_again():
     lead(server)
     saves_before = len(server.persistence.saves)
     for _ in range(10 * HEARTBEAT):
-        server.step()
+        deliver(server, AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0))
+    assert server.node.role == Role.LEADER
     assert len(server.persistence.saves) == saves_before
 
 

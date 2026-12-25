@@ -1,5 +1,6 @@
 """A cluster changes its members one node at a time through a configuration entry in the log, and each node follows the newest one it holds."""
 
+import json
 import random
 
 import pytest
@@ -16,6 +17,7 @@ from graft.raft.messages import (
 )
 from graft.raft.node import RaftNode, Role, Settings
 from graft.raft.persistence.base import SavedState
+from tests.snapshots import install_whole
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -195,7 +197,7 @@ def test_a_new_node_behind_a_snapshot_is_sent_the_snapshot():
     [second] = leader.handle(AppendEntriesResponse(sender="d", receiver="a", term=leader.current_term, success=False, match_index=0))
     assert isinstance(second, InstallSnapshot)
     assert second.snapshot_index == 4
-    assert second.snapshot["members"] == ["a", "b", "c"]
+    assert json.loads(second.data)["members"] == ["a", "b", "c"]
 
 
 def test_with_four_members_three_must_hold_an_entry_before_it_is_committed():
@@ -534,7 +536,7 @@ def test_installing_a_snapshot_brings_its_members():
     node = make_node("d", peers=("a", "b", "c"), joining=True)
     snapshot = {"last_applied": 5, "data": {}, "requests": {}, "members": ["a", "b", "c", "d"]}
     [reply] = node.handle(
-        InstallSnapshot(sender="a", receiver="d", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot)
+        install_whole(sender="a", receiver="d", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot)
     )
     assert reply.success is True
     assert node.members == ["a", "b", "c", "d"]
@@ -544,7 +546,7 @@ def test_installing_a_snapshot_brings_its_members():
 def test_installing_a_snapshot_without_members_keeps_the_starting_members():
     node = make_node()
     node.handle(
-        InstallSnapshot(
+        install_whole(
             sender="b", receiver="a", term=2, snapshot_index=5, snapshot_term=2, snapshot={"last_applied": 5, "data": {}, "requests": {}}
         )
     )
@@ -556,7 +558,7 @@ def test_installing_a_snapshot_without_members_keeps_the_starting_members():
 def test_a_snapshot_with_members_that_cannot_be_true_is_ignored(members):
     node = make_node()
     snapshot = {"last_applied": 5, "data": {}, "requests": {}, "members": members}
-    assert node.handle(InstallSnapshot(sender="b", receiver="a", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot)) == []
+    assert node.handle(install_whole(sender="b", receiver="a", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot)) == []
     assert node.log.snapshot_index == 0
     assert sorted(node.members) == ["a", "b", "c"]
 
@@ -583,7 +585,7 @@ def test_a_node_follows_a_leader_that_is_not_in_the_configuration_it_knows():
 def test_a_node_installs_a_snapshot_from_a_leader_that_is_not_in_the_configuration_it_knows():
     node = make_node("b", peers=("a", "c"))
     snapshot = {"last_applied": 5, "data": {}, "requests": {}, "members": ["b", "d", "e"]}
-    [reply] = node.handle(InstallSnapshot(sender="e", receiver="b", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot))
+    [reply] = node.handle(install_whole(sender="e", receiver="b", term=2, snapshot_index=5, snapshot_term=2, snapshot=snapshot))
     assert reply.success is True and reply.receiver == "e"
     assert node.members == ["b", "d", "e"]
 
@@ -637,7 +639,7 @@ def test_a_node_that_is_in_no_address_book_is_ignored_whatever_it_sends():
     assert node.handle(PreVote(sender=stranger, receiver="b", term=5, last_log_index=9, last_log_term=5)) == []
     assert node.handle(AppendEntries(sender=stranger, receiver="b", term=5, prev_log_index=0, prev_log_term=0, entries=(), leader_commit=0)) == []
     snapshot = {"last_applied": 5, "data": {}, "requests": {}, "members": ["b", "z"]}
-    assert node.handle(InstallSnapshot(sender=stranger, receiver="b", term=5, snapshot_index=5, snapshot_term=2, snapshot=snapshot)) == []
+    assert node.handle(install_whole(sender=stranger, receiver="b", term=5, snapshot_index=5, snapshot_term=2, snapshot=snapshot)) == []
     assert (node.current_term, node.leader_id, node.log.last_index) == (0, None, 0)
 
 

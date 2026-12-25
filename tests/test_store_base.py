@@ -81,6 +81,9 @@ class Complete(Store):
     def install_snapshot(self, snapshot):
         self.applied = list(snapshot["applied"])
 
+    def result_of(self, request_id):
+        return None
+
 
 class CannotTakeSnapshot(Complete):
     take_snapshot = Store.take_snapshot
@@ -90,12 +93,16 @@ class CannotInstallSnapshot(Complete):
     install_snapshot = Store.install_snapshot
 
 
+class CannotTellResults(Complete):
+    result_of = Store.result_of
+
+
 def test_the_interface_itself_cannot_be_created():
     with pytest.raises(TypeError):
         Store()
 
 
-@pytest.mark.parametrize("incomplete", [OnlyApplies, NoSnapshot, NoApply, NoLastApplied, NoQuery, CannotTakeSnapshot, CannotInstallSnapshot])
+@pytest.mark.parametrize("incomplete", [OnlyApplies, NoSnapshot, NoApply, NoLastApplied, NoQuery, CannotTakeSnapshot, CannotInstallSnapshot, CannotTellResults])
 def test_a_store_missing_a_required_part_cannot_be_created(incomplete):
     with pytest.raises(TypeError):
         incomplete()

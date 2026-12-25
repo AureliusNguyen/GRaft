@@ -302,7 +302,8 @@ def test_a_leader_that_hears_nothing_back_never_answers_a_read():
     for _ in range(20 * HEARTBEAT):
         futures.append(server.read(get_command("x")))
         server.step()
-    assert not any(future.done() for future in futures)
+    assert server.node.role != Role.LEADER
+    assert all(future.result(timeout=0)["error"] == "not_leader" for future in futures[:-1])
 
 
 def test_a_command_that_is_not_a_read_gets_the_stores_error_and_changes_nothing():

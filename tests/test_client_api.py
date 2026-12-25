@@ -544,7 +544,7 @@ def test_a_retried_write_gets_the_first_answer_and_does_not_undo_a_later_write(l
     assert leader.put("x", "someone else")[0] == 200
     assert put_with_id(leader, "x", "mine", "retry-1") == (200, {"ok": True, "value": "mine"})
     assert leader.request("GET", "/kv/x")[1] == {"ok": True, "value": "someone else"}
-    assert len(commands_in_the_log(leader)) == 3
+    assert len(commands_in_the_log(leader)) == 2
 
 
 def test_a_retried_delete_reports_the_value_it_removed_the_first_time(leader):

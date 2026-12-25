@@ -3,7 +3,7 @@ from dataclasses import asdict, fields
 
 from graft.serialization import parse_json
 from graft.raft.log import LogEntry
-from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, InstallSnapshotResponse, PreVote, PreVoteResponse
 from graft.signing import SignedMessage
 from graft.transport.http_json.pbft_serde import SIGNED_TYPES, deserialize_signed, serialize_signed
 
@@ -15,6 +15,7 @@ MESSAGE_TYPES = {
     "InstallSnapshot": InstallSnapshot,
     "PreVote": PreVote,
     "PreVoteResponse": PreVoteResponse,
+    "InstallSnapshotResponse": InstallSnapshotResponse,
 }
 
 def serialize(message) -> str:

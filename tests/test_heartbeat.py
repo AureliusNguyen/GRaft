@@ -240,6 +240,7 @@ def test_heartbeats_do_not_change_the_leader():
     node = make_leader(log_terms=(1,))
     for _ in range(4 * HEARTBEAT):
         node.tick()
+        deliver_response(node)
     assert node.role == Role.LEADER
     assert node.current_term == 1
     assert node.voted_for == "a"
@@ -487,6 +488,7 @@ def test_a_leader_that_steps_down_for_a_new_leader_waits_a_full_timeout():
         node = make_leader(seed)
         for _ in range(4 * TIMEOUT):
             node.tick()
+            deliver_response(node)
         deliver_heartbeat(node, sender="b", term=2)
         try:
             tick_quietly(node, TIMEOUT - 1)

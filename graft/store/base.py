@@ -25,5 +25,9 @@ class Store(ABC):
         ...
         
     @abstractmethod
+    def result_of(self, request_id):
+        ...
+        
+    @abstractmethod
     def query(self, command):
         ...

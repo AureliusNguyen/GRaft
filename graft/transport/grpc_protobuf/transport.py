@@ -11,6 +11,13 @@ from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
 SEND_TIMEOUT_SECONDS = 0.5
 OUTBOX_SIZE = 1000
 SERVER_THREADS = 8
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+SERVER_OPTIONS = [
+    ("grpc.so_reuseport", 0),
+    ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES),
+]
+
 CHANNEL_OPTIONS = [
     ("grpc.initial_reconnect_backoff_ms", 100),
     ("grpc.min_reconnect_backoff_ms", 100),
@@ -43,9 +50,7 @@ class GrpcTransport(Transport):
 
     def start(self):
         host, port = self.addresses[self.node_id]
-        self.grpc_server = grpc.server(
-            futures.ThreadPoolExecutor(max_workers=SERVER_THREADS), options=[("grpc.so_reuseport", 0)]
-        )
+        self.grpc_server = grpc.server(futures.ThreadPoolExecutor(max_workers=SERVER_THREADS), options=SERVER_OPTIONS)
         raft_pb2_grpc.add_RaftServicer_to_server(Receiver(self.inbox), self.grpc_server)
         self.grpc_server.add_insecure_port(f"{self.listen_host or host}:{port}")
         self.grpc_server.start()

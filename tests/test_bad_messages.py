@@ -160,6 +160,7 @@ def test_a_leader_keeps_working_after_an_impossible_confirmation():
     sent = []
     for _ in range(4 * HEARTBEAT):
         sent += node.tick()
+        node.handle(AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0))
     assert len(sent) == 8
     assert all(message.entries == (LogEntry(1, None),) for message in sent)
     node.handle(AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=1))
@@ -214,6 +215,9 @@ def test_forged_messages_do_not_put_a_server_into_repair():
         server.transport.arriving += four_kinds("zzz", "a", 99) + four_kinds("b", "c", 99)
         server.transport.arriving.append(
             AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=10**9)
+        )
+        server.transport.arriving.append(
+            AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0)
         )
         server.step()
     assert server.failure is None

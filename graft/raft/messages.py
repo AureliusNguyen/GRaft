@@ -43,7 +43,18 @@ class InstallSnapshot:
     term: int
     snapshot_index: int
     snapshot_term: int
-    snapshot: dict
+    offset: int
+    data: str
+    done: bool
+    heartbeat_round: int = 0
+
+@dataclass(frozen=True)
+class InstallSnapshotResponse:
+    sender: str
+    receiver: str
+    term: int
+    snapshot_index: int
+    offset: int
     heartbeat_round: int = 0
 
 @dataclass(frozen=True)

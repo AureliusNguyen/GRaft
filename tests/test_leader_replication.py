@@ -183,6 +183,7 @@ def test_unconfirmed_entries_are_sent_again_with_every_heartbeat():
     node.propose("one")
     for _ in range(3):
         assert shape(next_heartbeats(node)["b"]) == (0, 0, (empty_entry(1), LogEntry(1, "one")))
+        confirm(node, "b", 0)
     node.propose("two")
     assert shape(next_heartbeats(node)["b"]) == (0, 0, (empty_entry(1), LogEntry(1, "one"), LogEntry(1, "two")))
 

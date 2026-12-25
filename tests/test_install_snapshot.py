@@ -15,6 +15,7 @@ from graft.raft.messages import (
 )
 from graft.raft.node import RaftNode, Role, Settings
 from graft.raft.persistence.base import SavedState
+from tests.snapshots import install_whole
 
 TIMEOUT = 10
 HEARTBEAT = 3
@@ -79,7 +80,7 @@ def walk_back_to_the_snapshot(leader, peer="b"):
 
 
 def install(snapshot_index=5, snapshot_term=2, term=3, sender="b", receiver="a", snapshot=None, heartbeat_round=0):
-    return InstallSnapshot(
+    return install_whole(
         sender=sender,
         receiver=receiver,
         term=term,
@@ -91,12 +92,11 @@ def install(snapshot_index=5, snapshot_term=2, term=3, sender="b", receiver="a",
 
 
 def test_an_install_snapshot_message_names_its_parts():
-    message = InstallSnapshot(sender="a", receiver="b", term=3, snapshot_index=5, snapshot_term=2, snapshot={"x": 1})
+    message = InstallSnapshot(sender="a", receiver="b", term=3, snapshot_index=5, snapshot_term=2, offset=10, data="{}", done=True)
     assert (message.sender, message.receiver, message.term) == ("a", "b", 3)
-    assert (message.snapshot_index, message.snapshot_term, message.snapshot) == (5, 2, {"x": 1})
-    assert message.heartbeat_round == 0
-    assert message == InstallSnapshot("a", "b", 3, 5, 2, {"x": 1}, 0)
-    assert message != InstallSnapshot("a", "b", 3, 5, 2, {"x": 2}, 0)
+    assert (message.snapshot_index, message.snapshot_term) == (5, 2)
+    assert (message.offset, message.data, message.done, message.heartbeat_round) == (10, "{}", True, 0)
+    assert message == InstallSnapshot("a", "b", 3, 5, 2, 10, "{}", True, 0)
     with pytest.raises(FrozenInstanceError):
         message.term = 4
 
@@ -182,7 +182,7 @@ def test_a_follower_that_needs_entries_the_leader_dropped_gets_the_snapshot():
     for reply in replies[:-1]:
         assert isinstance(reply, AppendEntries)
         assert reply.prev_log_index >= 5
-    assert replies[-1] == InstallSnapshot(
+    assert replies[-1] == install_whole(
         sender="a", receiver="b", term=3, snapshot_index=5, snapshot_term=2, snapshot=snapshot_at(5, x=1), heartbeat_round=0
     )
 
@@ -425,7 +425,7 @@ def test_a_node_that_installed_a_snapshot_can_lead_and_send_it_on():
     node.handle(install())
     elect(node)
     replies = walk_back_to_the_snapshot(node, peer="c")
-    assert replies[-1] == InstallSnapshot(
+    assert replies[-1] == install_whole(
         sender="a",
         receiver="c",
         term=node.current_term,

@@ -61,6 +61,7 @@ message Envelope {
         SignedReply reply = 15;
         SignedFetch fetch = 16;
         SignedData data = 17;
+        InstallSnapshotResponse install_snapshot_response = 18;
     }
 }
 
@@ -70,8 +71,19 @@ message InstallSnapshot {
     int64 term = 3;
     int64 snapshot_index = 4;
     int64 snapshot_term = 5;
-    string snapshot = 6;
-    int64 heartbeat_round = 7;
+    int64 offset = 6;
+    string data = 7;
+    bool done = 8;
+    int64 heartbeat_round = 9;
+}
+
+message InstallSnapshotResponse {
+    string sender = 1;
+    string receiver = 2;
+    int64 term = 3;
+    int64 snapshot_index = 4;
+    int64 offset = 5;
+    int64 heartbeat_round = 6;
 }
 
 message PreVote {

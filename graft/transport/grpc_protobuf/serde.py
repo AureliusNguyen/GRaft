@@ -2,7 +2,7 @@ import json
 from dataclasses import is_dataclass
 
 from graft.raft.log import LogEntry
-from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse
+from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse, InstallSnapshotResponse
 from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH, depth_of, parse_json
 from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
 from graft.signing import SignedMessage
@@ -16,6 +16,7 @@ FIELD_OF = {
     InstallSnapshot: "install_snapshot",
     PreVote: "pre_vote",
     PreVoteResponse: "pre_vote_response",
+    InstallSnapshotResponse: "install_snapshot_response",
 }
 
 CLASS_OF = {field: cls for cls, field in FIELD_OF.items()}
@@ -116,9 +117,6 @@ def to_envelope(message):
             raft_pb2.LogEntry(term=entry.term, command=json.dumps(entry.command)) for entry in message.entries
         ]
 
-    if "snapshot" in values:
-        values["snapshot"] = json.dumps(message.snapshot)
-
     envelope = raft_pb2.Envelope()
     getattr(envelope, FIELD_OF[type(message)]).CopyFrom(getattr(raft_pb2, type(message).__name__)(**values))
 
@@ -140,11 +138,5 @@ def from_envelope(envelope):
 
     if "entries" in values:
         values["entries"] = tuple(LogEntry(entry.term, parse_json(entry.command)) for entry in inner.entries)
-        
-    if "snapshot" in values:
-        values["snapshot"] = parse_json(inner.snapshot)
-
-        if not isinstance(values["snapshot"], dict):
-            raise ValueError("a snapshot must be a JSON object")
 
     return CLASS_OF[field](**values)
