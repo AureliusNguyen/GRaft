@@ -1,6 +1,7 @@
 """Every replica regularly says what it has, and the others send only what is missing, only to the replica that misses it."""
 
 import dataclasses
+import time
 
 import pytest
 
@@ -225,6 +226,65 @@ def test_a_status_that_is_forged_or_unsigned_or_the_replicas_own_is_not_answered
     assert backup.messages_missing_at(prepare("d")) == []
 
 
+def test_the_same_status_again_is_answered_once_per_resend_interval():
+    backup = resending("c")
+    prepare_on(backup, REQUEST, 1)
+    answer = backup.answer_status(status())
+    assert same_messages(answer, [prepare("c"), commit("c")])
+    assert [backup.answer_status(status()) for _ in range(50)] == [[]] * 50
+    assert backup.answer_status(status("b")) == answer
+    pass_ticks(backup, 3)
+    assert backup.answer_status(status()) == answer
+    assert backup.answer_status(status()) == []
+
+
+@pytest.mark.parametrize("newer", [{"commit_index": 1}, {"view": 1, "in_view_change": True}])
+def test_a_status_with_more_progress_is_answered_at_once_and_an_older_one_never_again(newer):
+    backup = resending("c")
+    for number in (1, 2):
+        commit_on(backup, numbered(number), number)
+    if "view" in newer:
+        backup.start_view_change()
+    assert backup.answer_status(status()) != []
+    assert backup.answer_status(status(**newer)) != []
+    for _ in range(3):
+        assert backup.answer_status(status()) == []
+        pass_ticks(backup, 3)
+    assert backup.answer_status(status(**newer)) != []
+
+
+def test_a_status_from_before_the_new_view_cannot_take_the_place_of_one_from_after_it():
+    primary, announced = new_primary()
+    assert primary.answer_status(status(view=1, in_view_change=True, view_changes=("b",))) == [announced]
+    entered = status(view=1)
+    assert primary.answer_status(entered) == [pre_prepare(REQUEST, 1, view=1)]
+    pass_ticks(primary, 3)
+    assert primary.answer_status(status(view=1, in_view_change=True, view_changes=("b",))) == []
+    assert primary.answer_status(entered) == [pre_prepare(REQUEST, 1, view=1)]
+
+
+def test_a_forged_status_does_not_keep_the_real_one_from_an_answer():
+    backup = resending("c")
+    for number in (1, 2):
+        commit_on(backup, numbered(number), number)
+    assert backup.answer_status(forged(status(commit_index=1).message, "b")) == []
+    assert backup.answer_status(status()) != []
+
+
+def test_a_huge_status_costs_little_more_than_its_signature():
+    backup = resending("c", log_size=200)
+    for number in range(1, 101):
+        commit_on(backup, numbered(number), number)
+    far = range(10**6, 10**6 + 200_000)
+    lie = status(prepared=far, committed=far)
+    started = time.perf_counter()
+    assert backup.verifier.verify(lie)
+    signature_seconds = time.perf_counter() - started
+    started = time.perf_counter()
+    assert len(backup.messages_missing_at(lie)) == 2 * RESEND_LIMIT
+    assert time.perf_counter() - started < 2 * signature_seconds + 0.05
+
+
 def test_a_lost_message_costs_one_status_and_its_answer():
     replicas = {replica_id: resending(replica_id) for replica_id in IDS[:4]}
     for replica_id in ("a", "b", "c"):
@@ -264,6 +324,14 @@ def test_the_server_answers_a_status_to_the_one_who_sent_it():
     assert sorted(sent_to(server), key=str) == [("d", Commit), ("d", Prepare)]
     deliver(server, [server_status("d", commit_index=1)])
     assert sent_to(server) == []
+
+
+def test_a_replayed_status_is_not_answered_again_and_again():
+    server = make_server()
+    deliver(server, committing(FIRST, 1))
+    server.transport.take_sent()
+    deliver(server, [server_status("d")] * 1000)
+    assert sorted(sent_to(server), key=str) == [("d", Commit), ("d", Prepare)]
 
 
 def test_an_answer_to_a_status_is_saved_before_it_is_sent():

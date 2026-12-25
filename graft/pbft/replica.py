@@ -38,6 +38,8 @@ class Replica:
         self.prepared_certificates = {}
         self.committed = {}
         self.log_size = log_size
+        self.answered_progress = {}
+        self.answered_lately = set()
         self.low_watermark = 0
         self.stable_checkpoint = ()
         self.checkpoints = {}
@@ -141,6 +143,7 @@ class Replica:
             return []
 
         self.resend_ticks_remaining = self.resend_interval
+        self.answered_lately.clear()
 
         return [self.status()]
 
@@ -155,6 +158,24 @@ class Replica:
             committed=tuple(number for number in sorted(self.committed) if number > self.commit_index),
             view_changes=tuple(sender for sender, signed in sorted(self.view_changes.items()) if signed.message.view == self.view),
         ))
+
+    def answer_status(self, signed) -> list:
+        messages = self.messages_missing_at(signed)
+
+        if not messages:
+            return []
+
+        status = signed.message
+        progress = (status.view, not status.in_view_change, status.commit_index)
+        answered = self.answered_progress.get(status.sender, progress)
+
+        if progress < answered or (progress == answered and status.sender in self.answered_lately):
+            return []
+
+        self.answered_progress[status.sender] = progress
+        self.answered_lately.add(status.sender)
+
+        return messages
 
     def messages_missing_at(self, signed) -> list:
         status = signed.message
@@ -191,11 +212,12 @@ class Replica:
         if status.view != self.view or status.in_view_change or self.in_view_change:
             return []
 
-        missing = [number for number in sorted(self.pre_prepares) if number > status.commit_index and number not in status.committed]
+        prepared, committed = set(status.prepared), set(status.committed)
+        missing = [number for number in sorted(self.pre_prepares) if number > status.commit_index and number not in committed]
         messages = []
 
         for number in missing[:RESEND_LIMIT]:
-            if number not in status.prepared:
+            if number not in prepared:
                 messages += self.sent_to_prepare(number)
 
             messages += self.sent_by_this_replica(self.commits, number)

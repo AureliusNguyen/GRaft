@@ -256,7 +256,7 @@ class PbftCluster:
             self.view_changes_seen.setdefault(message.view, {})[message.sender] = signed
         self.multicast(receiver, self.honest[receiver].handle(signed))
         if isinstance(message, Status):
-            for missing in self.honest[receiver].messages_missing_at(signed):
+            for missing in self.honest[receiver].answer_status(signed):
                 self.send(message.sender, missing)
         if self.liars_lie:
             for liar in sorted(self.liars):

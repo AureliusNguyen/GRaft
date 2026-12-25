@@ -123,7 +123,7 @@ class PbftServer:
         elif isinstance(message, Data):
             self.handle_data(signed)
         elif isinstance(message, Status):
-            self.outgoing += [(message.sender, missing) for missing in self.replica.messages_missing_at(signed)]
+            self.outgoing += [(message.sender, missing) for missing in self.replica.answer_status(signed)]
         else:
             self.multicast(self.replica.handle(signed))
 
