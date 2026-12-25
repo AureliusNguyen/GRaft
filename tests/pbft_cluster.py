@@ -2,8 +2,9 @@
 
 import hashlib
 import random
+from dataclasses import replace
 
-from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, Status, ViewChange
 from graft.pbft.replica import LOG_SIZE, NULL_REQUEST, Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
 from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
@@ -193,6 +194,14 @@ class PbftCluster:
             if self.rng.random() < 0.5:
                 self.send(receiver, self.sign(Checkpoint(liar, sequence_number + 1_000_000, state_digest(["a lie"]))))
 
+    def lie_about_a_status(self, liar, real):
+        victim = self.rng.choice(sorted(self.honest))
+        numbers = tuple(self.rng.sample(range(-5, 300), 5))
+        made_up = Status(liar, real.view + self.rng.randrange(-1, 3), self.rng.random() < 0.5, self.rng.randrange(-5, 300), self.rng.randrange(-5, 300), numbers, numbers, (victim, liar))
+        receiver = self.rng.choice(sorted(self.honest))
+        self.send(receiver, self.sign(made_up))
+        self.send(receiver, self.forge(replace(made_up, sender=victim), liar))
+
     def lie(self, liar, signed):
         message = signed.message
         if isinstance(message, Checkpoint):
@@ -206,6 +215,11 @@ class PbftCluster:
             if told not in self.lies_told:
                 self.lies_told.add(told)
                 self.lie_about_a_request(liar, message.view, message.sequence_number)
+        if isinstance(message, Status):
+            told = (liar, "status", self.ticks)
+            if told not in self.lies_told:
+                self.lies_told.add(told)
+                self.lie_about_a_status(liar, message)
         if isinstance(message, (ViewChange, NewView)):
             told = (liar, "view", message.view, len(self.view_changes_seen.get(message.view, {})))
             if told not in self.lies_told:
@@ -217,7 +231,7 @@ class PbftCluster:
         message = signed.message
         if receiver in self.isolated:
             return True
-        if isinstance(message, (ViewChange, NewView, Checkpoint)):
+        if isinstance(message, (ViewChange, NewView, Checkpoint, Status)):
             return False
         if message.view > replica.view:
             return True
@@ -241,6 +255,9 @@ class PbftCluster:
         if isinstance(message, ViewChange) and message.sender in self.honest:
             self.view_changes_seen.setdefault(message.view, {})[message.sender] = signed
         self.multicast(receiver, self.honest[receiver].handle(signed))
+        if isinstance(message, Status):
+            for missing in self.honest[receiver].messages_missing_at(signed):
+                self.send(message.sender, missing)
         if self.liars_lie:
             for liar in sorted(self.liars):
                 self.lie(liar, signed)

@@ -78,3 +78,15 @@ class Data:
     sender: str
     sequence_number: int
     state: dict
+
+
+@dataclass(frozen=True)
+class Status:
+    sender: str
+    view: int
+    in_view_change: bool
+    low_watermark: int
+    commit_index: int
+    prepared: tuple = ()
+    committed: tuple = ()
+    view_changes: tuple = ()

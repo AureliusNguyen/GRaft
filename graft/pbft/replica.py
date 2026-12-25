@@ -1,4 +1,4 @@
-from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, Checkpoint
+from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, Checkpoint, Status
 from graft.signing import SignedMessage, Signer, Verifier, digest, public_key_of
 from graft.pbft.persistence.base import SavedReplica
 
@@ -6,6 +6,7 @@ from graft.pbft.persistence.base import SavedReplica
 LOG_SIZE = 200
 VIEW_CHANGE_TIMEOUT = 50
 RESEND_INTERVAL = 5
+RESEND_LIMIT = 20
 NULL_REQUEST = SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
 
 def stable_number(proof) -> int:
@@ -141,27 +142,77 @@ class Replica:
 
         self.resend_ticks_remaining = self.resend_interval
 
-        return self.messages_to_resend()
+        return [self.status()]
 
-    def messages_to_resend(self) -> list:
-        messages = [self.checkpoints[self.replica_id]] if self.replica_id in self.checkpoints else []
+    def status(self) -> SignedMessage:
+        return self.signer.sign(Status(
+            sender=self.replica_id,
+            view=self.view,
+            in_view_change=self.in_view_change,
+            low_watermark=self.low_watermark,
+            commit_index=self.commit_index,
+            prepared=tuple(number for number in sorted(self.own_messages(self.commits)) if number > self.commit_index),
+            committed=tuple(number for number in sorted(self.committed) if number > self.commit_index),
+            view_changes=tuple(sender for sender, signed in sorted(self.view_changes.items()) if signed.message.view == self.view),
+        ))
 
-        if self.in_view_change:
-            return messages + [self.own_view_change()]
+    def messages_missing_at(self, signed) -> list:
+        status = signed.message
 
-        if self.sent_new_view is not None:
-            messages.append(self.sent_new_view)
+        if not self.verifier.verify(signed) or not isinstance(status, Status) or status.sender == self.replica_id:
+            return []
 
-        for sequence_number in sorted(self.pre_prepares):
-            if self.primary == self.replica_id:
-                messages.append(self.pre_prepares[sequence_number])
+        return self.checkpoints_missing_at(status) + self.view_messages_missing_at(status) + self.log_messages_missing_at(status)
 
-            for sent in (self.prepares, self.commits):
-                if self.replica_id in sent.get(sequence_number, {}):
-                    messages.append(sent[sequence_number][self.replica_id])
+    def checkpoints_missing_at(self, status) -> list:
+        messages = list(self.stable_checkpoint) if self.low_watermark > status.low_watermark else []
+        latest = self.checkpoints.get(self.replica_id)
+
+        if latest is not None and latest.message.sequence_number > max(self.low_watermark, status.low_watermark):
+            messages.append(latest)
 
         return messages
-    
+
+    def view_messages_missing_at(self, status) -> list:
+        waits_for_this_view = status.view < self.view or (status.view == self.view and status.in_view_change)
+
+        if not waits_for_this_view:
+            return []
+
+        if not self.in_view_change:
+            return [] if self.sent_new_view is None else [self.sent_new_view]
+
+        if status.view == self.view and self.replica_id in status.view_changes:
+            return []
+
+        return [self.own_view_change()]
+
+    def log_messages_missing_at(self, status) -> list:
+        if status.view != self.view or status.in_view_change or self.in_view_change:
+            return []
+
+        missing = [number for number in sorted(self.pre_prepares) if number > status.commit_index and number not in status.committed]
+        messages = []
+
+        for number in missing[:RESEND_LIMIT]:
+            if number not in status.prepared:
+                messages += self.sent_to_prepare(number)
+
+            messages += self.sent_by_this_replica(self.commits, number)
+
+        return messages
+
+    def sent_to_prepare(self, sequence_number) -> list:
+        if self.primary == self.replica_id:
+            return [self.pre_prepares[sequence_number]]
+
+        return self.sent_by_this_replica(self.prepares, sequence_number)
+
+    def sent_by_this_replica(self, received, sequence_number) -> list:
+        messages = received.get(sequence_number, {})
+
+        return [messages[self.replica_id]] if self.replica_id in messages else []
+
     def propose(self, request) -> list:
         if self.primary != self.replica_id or self.in_view_change:
             return []

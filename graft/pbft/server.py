@@ -4,7 +4,7 @@ import json
 import copy
 from concurrent.futures import Future
 
-from graft.pbft.messages import Reply, Request, Data, Fetch
+from graft.pbft.messages import Reply, Request, Data, Fetch, Status
 from graft.pbft.replica import NULL_REQUEST
 from graft.signing import SignedMessage
 from graft.serialization import json_bytes
@@ -79,15 +79,16 @@ class PbftServer:
         self.persistence.save(self.replica.state_to_save(checkpoint_state))
 
     def multicast(self, messages):
-        self.outgoing += messages
+        for signed in messages:
+            for receiver in self.replica.replicas:
+                if receiver != self.replica.replica_id:
+                    self.outgoing.append((receiver, signed))
 
     def send_outgoing(self):
         messages, self.outgoing = self.outgoing, []
 
-        for signed in messages:
-            for receiver in self.replica.replicas:
-                if receiver != self.replica.replica_id:
-                    self.transport.send_to(receiver, signed)
+        for receiver, signed in messages:
+            self.transport.send_to(receiver, signed)
 
     def relay(self, signed):
         if self.replica.primary != self.replica.replica_id:
@@ -121,6 +122,8 @@ class PbftServer:
             self.handle_fetch(signed)
         elif isinstance(message, Data):
             self.handle_data(signed)
+        elif isinstance(message, Status):
+            self.outgoing += [(message.sender, missing) for missing in self.replica.messages_missing_at(signed)]
         else:
             self.multicast(self.replica.handle(signed))
 

@@ -1,8 +1,8 @@
-"""A replica that waits too long for a request starts a view change by itself, and every replica sends its own messages again so that a lost message only costs time."""
+"""A replica that waits too long for a request starts a view change by itself."""
 
 import dataclasses
 
-from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, Status, ViewChange
 from graft.pbft.replica import RESEND_INTERVAL, VIEW_CHANGE_TIMEOUT, Replica
 from graft.signing import SignedMessage, Signer, digest, generate_private_key, public_key_of
 from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
@@ -496,151 +496,9 @@ def test_a_replica_that_joins_reports_what_it_prepared():
     assert [each.pre_prepare for each in sent[0].message.prepared] == [pre_prepare(REQUEST, 1)]
 
 
-def test_a_replica_with_nothing_of_its_own_sends_nothing_again():
-    backup = resending("c")
-    backup.handle(prepare("b"))
-    backup.handle(commit("b"))
-    backup.handle(checkpoint("a", 4))
-    assert pass_ticks(backup, 30) == []
-
-
-def test_the_primary_sends_its_pre_prepare_again_at_every_resend_interval():
-    primary = resending("a")
-    primary.propose(REQUEST)
-    for _ in range(3):
-        assert primary.tick() == []
-        assert primary.tick() == []
-        assert primary.tick() == [pre_prepare(REQUEST, 1)]
-
-
-def test_a_backup_sends_its_prepare_again_and_not_the_pre_prepare_of_the_primary():
-    backup = resending("c")
-    backup.handle(pre_prepare(REQUEST, 1))
-    assert pass_ticks(backup, 3) == [prepare("c")]
-
-
-def test_a_backup_sends_its_prepare_and_its_commit_again():
-    backup = resending("c")
-    prepare_on(backup, REQUEST, 1)
-    assert same_messages(pass_ticks(backup, 3), [prepare("c"), commit("c")])
-
-
-def test_the_primary_sends_its_pre_prepare_and_its_commit_again():
-    primary = resending("a")
-    primary.propose(REQUEST)
-    prepare_on(primary, REQUEST, 1)
-    assert same_messages(pass_ticks(primary, 3), [pre_prepare(REQUEST, 1), commit("a")])
-
-
-def test_messages_for_a_committed_request_are_still_sent_again_for_the_replicas_that_lag():
-    backup = resending("c")
-    commit_on(backup, REQUEST, 1)
-    assert backup.commit_index == 1
-    assert same_messages(pass_ticks(backup, 3), [prepare("c"), commit("c")])
-
-
-def test_the_messages_of_every_sequence_number_are_sent_again():
-    backup = resending("c")
-    prepare_on(backup, REQUEST, 1)
-    backup.handle(pre_prepare(OTHER, 2))
-    backup.handle(pre_prepare(THIRD, 5))
-    expected = [prepare("c"), commit("c"), prepare("c", OTHER, 2), prepare("c", THIRD, 5)]
-    assert same_messages(pass_ticks(backup, 3), expected)
-
-
-def test_a_replica_sends_its_own_checkpoint_again_and_nobody_elses():
-    backup = resending("c")
-    commit_on(backup, REQUEST, 1)
-    backup.take_checkpoint(1, STATE)
-    backup.handle(checkpoint("a", 1))
-    assert same_messages(pass_ticks(backup, 3), [checkpoint("c", 1), prepare("c"), commit("c")])
-
-
-def test_only_the_latest_own_checkpoint_is_sent_again():
-    backup = resending("c")
-    commit_on(backup, numbered(1), 1)
-    commit_on(backup, numbered(2), 2)
-    backup.take_checkpoint(1, STATE)
-    backup.take_checkpoint(2, "a later state")
-    sent = pass_ticks(backup, 3)
-    assert checkpoint("c", 2, "a later state") in sent
-    assert checkpoint("c", 1) not in sent
-
-
-def test_nothing_at_or_below_the_stable_checkpoint_is_sent_again_except_the_checkpoint_itself():
-    backup = resending("c")
-    for number in (1, 2):
-        commit_on(backup, numbered(number), number)
-    backup.handle(pre_prepare(REQUEST, 3))
-    backup.take_checkpoint(2, STATE)
-    for sender in ("a", "b"):
-        backup.handle(checkpoint(sender, 2))
-    assert backup.low_watermark == 2
-    assert same_messages(pass_ticks(backup, 3), [checkpoint("c", 2), prepare("c", REQUEST, 3)])
-
-
-def test_a_replica_changing_views_sends_only_its_view_change_again():
-    backup = resending("c")
-    prepare_on(backup, REQUEST, 1)
-    started = backup.start_view_change()
-    assert len(started) == 1
-    for _ in range(2):
-        assert backup.tick() == []
-        assert backup.tick() == []
-        assert backup.tick() == started
-
-
-def test_a_replica_changing_views_still_sends_its_checkpoint_again():
-    backup = resending("c")
-    commit_on(backup, REQUEST, 1)
-    backup.take_checkpoint(1, STATE)
-    started = backup.start_view_change()
-    assert same_messages(pass_ticks(backup, 3), [checkpoint("c", 1)] + started)
-
-
-def test_the_primary_that_announced_a_new_view_sends_it_again_with_its_pre_prepares():
-    primary = resending("b")
-    primary.handle(view_change("c", certificates=[certificate(REQUEST, 1)]))
-    announced = primary.handle(view_change("d"))
-    assert len(announced) == 1
-    assert isinstance(announced[0].message, NewView)
-    assert same_messages(pass_ticks(primary, 3), announced + [pre_prepare(REQUEST, 1, view=1)])
-    assert same_messages(pass_ticks(primary, 3), announced + [pre_prepare(REQUEST, 1, view=1)])
-
-
-def test_a_backup_that_followed_a_new_view_does_not_send_the_new_view_again():
-    backup = resending("d")
-    changes = [view_change("b", certificates=[certificate(REQUEST, 1)]), view_change("a"), view_change("c")]
-    backup.handle(new_view(changes, [(1, REQUEST)]))
-    assert backup.view == 1
-    assert pass_ticks(backup, 3) == [prepare("d", REQUEST, 1, view=1)]
-
-
-def test_a_primary_that_left_its_view_no_longer_sends_its_new_view_again():
-    primary = resending("b")
-    primary.handle(view_change("c"))
-    primary.handle(view_change("d"))
-    started = primary.start_view_change()
-    assert pass_ticks(primary, 3) == started
-    primary.handle(new_view([view_change("c", 2), view_change("a", 2), view_change("d", 2)], view=2))
-    assert (primary.view, primary.in_view_change) == (2, False)
-    assert pass_ticks(primary, 30) == []
-
-
-def test_messages_from_the_old_view_are_not_sent_again_in_the_new_one():
-    backup = resending("d")
-    prepare_on(backup, REQUEST, 1)
-    backup.handle(new_view([view_change("b"), view_change("a"), view_change("c")]))
-    assert backup.view == 1
-    assert pass_ticks(backup, 30) == []
-
-
-def test_sending_again_goes_on_at_its_own_pace_while_a_request_is_awaited():
+def test_a_status_goes_out_at_its_own_pace_while_a_request_is_awaited():
     backup = replica("c", timeout=10, resend=4)
     backup.handle_request(REQUEST)
     backup.handle(pre_prepare(REQUEST, 1))
     sent = [backup.tick() for _ in range(10)]
-    assert sent[3] == [prepare("c")]
-    assert sent[7] == [prepare("c")]
-    assert view_changes_in(sent[9]) == [view_change("c")]
-    assert [each for position, each in enumerate(sent) if position not in (3, 7, 9)] == [[]] * 7
+    assert [[type(signed.message) for signed in each] for each in sent] == [[], [], [], [Status], [], [], [], [Status], [], [ViewChange]]

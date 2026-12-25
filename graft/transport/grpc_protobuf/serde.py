@@ -4,7 +4,7 @@ from dataclasses import is_dataclass
 from graft.raft.log import LogEntry
 from graft.raft.messages import AppendEntries, AppendEntriesResponse, RequestVote, RequestVoteResponse, InstallSnapshot, PreVote, PreVoteResponse, InstallSnapshotResponse
 from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH, depth_of, parse_json
-from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, Status, ViewChange
 from graft.signing import SignedMessage
 from graft.transport.grpc_protobuf import raft_pb2
 
@@ -32,9 +32,10 @@ SIGNED_FIELD_OF = {
     Reply: "reply",
     Fetch: "fetch",
     Data: "data",
+    Status: "status",
 }
 
-PBFT_CLASSES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, PreparedCertificate, ViewChange, NewView, Reply, Fetch, Data)}
+PBFT_CLASSES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, PreparedCertificate, ViewChange, NewView, Reply, Fetch, Data, Status)}
 JSON_FIELD_OF = {Request: "operation", Reply: "result", Data: "state"}
 MAX_DEPTH_OF = {Request: MAX_NESTING_DEPTH, Reply: MAX_NESTING_DEPTH, Data: MAX_STATE_NESTING_DEPTH}
 
@@ -84,7 +85,7 @@ def from_proto(inner):
         value = getattr(inner, field.name)
 
         if field.message_type is None:
-            values[field.name] = value
+            values[field.name] = tuple(value) if field.is_repeated else value
         elif field.is_repeated:
             values[field.name] = tuple(from_proto(item) for item in value)
         else:

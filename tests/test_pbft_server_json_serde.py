@@ -179,7 +179,7 @@ def test_a_state_that_is_not_an_object_is_refused(bad):
         deserialize(json.dumps(data))
 
 
-@pytest.mark.parametrize("name, field", [("reply", "view"), ("reply", "timestamp"), ("fetch", "sequence_number"), ("data", "sequence_number"), ("request", "timestamp")])
+@pytest.mark.parametrize("name, field", [("reply", "view"), ("reply", "timestamp"), ("fetch", "sequence_number"), ("data", "sequence_number"), ("request", "timestamp"), ("status", "view"), ("status", "low_watermark"), ("status", "commit_index")])
 def test_a_whole_number_must_be_a_whole_number_that_fits_in_64_bits(name, field):
     data = as_data(SERVER_SAMPLES[name])
     for allowed in (2**63 - 1, -(2**63), 0):
@@ -235,9 +235,9 @@ def test_a_message_signed_by_a_liar_with_parts_of_the_wrong_kind_never_gets_thro
             deserialize(serialize(sign(lie)))
 
 
-@pytest.mark.parametrize("name", ["Request", "Reply", "Fetch", "Data"])
+@pytest.mark.parametrize("name", ["Request", "Reply", "Fetch", "Data", "Status"])
 def test_these_messages_travel_only_signed(name):
-    signed = {"Request": "request", "Reply": "reply", "Fetch": "fetch", "Data": "data"}[name]
+    signed = {"Request": "request", "Reply": "reply", "Fetch": "fetch", "Data": "data", "Status": "status"}[name]
     flat = {"type": name, **as_data(SERVER_SAMPLES[signed])["message"]}
     with pytest.raises(ValueError):
         deserialize(json.dumps(flat))
@@ -275,3 +275,20 @@ def test_a_server_answers_a_fetch_and_installs_the_data_that_both_came_over_the_
     assert server.store.last_applied == 2
     assert server.latest_replies == giver.latest_replies
     assert server.state_digest() == giver.state_digest()
+
+
+@pytest.mark.parametrize("field, bad", [
+    ("in_view_change", 1),
+    ("in_view_change", None),
+    ("prepared", 7),
+    ("prepared", [7, "9"]),
+    ("committed", [True]),
+    ("committed", None),
+    ("view_changes", "ad"),
+    ("view_changes", [1]),
+])
+def test_a_status_with_a_part_of_the_wrong_kind_is_refused(field, bad):
+    data = as_data(SERVER_SAMPLES["status"])
+    data["message"][field] = bad
+    with pytest.raises(ValueError):
+        deserialize(json.dumps(data))

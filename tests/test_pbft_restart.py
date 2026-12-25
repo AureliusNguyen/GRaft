@@ -2,7 +2,7 @@
 
 import pytest
 
-from graft.pbft.messages import Commit, NewView, PrePrepare, Prepare, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, NewView, PrePrepare, Prepare, Status, ViewChange
 from graft.pbft.persistence.sqlite import SQLitePbftPersistence
 from graft.pbft.replica import Replica
 from graft.pbft.server import PbftServer, digest_of
@@ -95,22 +95,30 @@ def test_a_view_change_after_a_restart_still_proves_what_was_prepared(disk):
     assert len(certificate.prepares) >= 2
 
 
-def test_a_restarted_replica_sends_its_own_messages_again_so_the_others_can_go_on(disk):
+def test_a_restarted_replica_can_still_send_its_own_messages_to_those_who_lack_them(disk):
     deliver(start(disk, "c"), [pre_prepare(FIRST, 1), prepare("b", FIRST, 1), prepare("d", FIRST, 1)])
-    server = start(disk, "c", resend_interval=1)
-    server.step()
-    kinds = {type(signed.message) for _, signed in server.transport.take_sent()}
-    assert kinds == {Prepare, Commit}
+    server = start(disk, "c")
+    deliver(server, [sign(Status("d", 0, False, 0, 0))])
+    assert {(receiver, type(signed.message)) for receiver, signed in server.transport.take_sent()} == {("d", Prepare), ("d", Commit)}
 
 
-def test_a_new_primary_sends_its_new_view_again_after_a_restart(disk):
+def test_a_new_primary_can_still_send_its_new_view_after_a_restart(disk):
     server = start(disk, "b")
     deliver(server, [sign(ViewChange(sender, 1, (), ())) for sender in ("c", "d")])
     [announced, *_] = sent(server, NewView)
-    server = start(disk, "b", resend_interval=1)
+    server = start(disk, "b")
     assert (server.replica.view, server.replica.in_view_change) == (1, False)
-    server.step()
-    assert sent(server, NewView) == [announced] * 3
+    deliver(server, [sign(Status("d", 0, False, 0, 0))])
+    assert sent(server, NewView) == [announced]
+
+
+def test_a_restarted_replica_can_still_prove_its_stable_checkpoint(disk):
+    server = start(disk, checkpoint_interval=4)
+    commit_all(server, requests(4))
+    deliver(server, [checkpoint(sender, 4, server.state_digest()) for sender in ("a", "c", "d")])
+    server = start(disk, checkpoint_interval=4)
+    deliver(server, [sign(Status("d", 0, False, 0, 0))])
+    assert {message.sender for message in sent(server, Checkpoint)} >= {"a", "c"} and len(server.replica.stable_checkpoint) == 3
 
 
 def test_committed_requests_are_executed_again_and_the_client_gets_its_old_answer(disk):

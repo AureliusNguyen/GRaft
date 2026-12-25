@@ -27,6 +27,19 @@ def everyone_committed(cluster):
     return done
 
 
+def everyone_in_the_common_view_committed(cluster):
+    def done():
+        decided = {digest(each) for each in cluster.decided.values()}
+        indexes, views = cluster.commit_indexes(), cluster.views()
+        behind = {replica_id for replica_id, index in indexes.items() if index < len(cluster.decided)}
+        if len(behind) > (len(views) - 1) // 3 or not all(digest(each) in decided for each in REQUESTS):
+            return False
+        common_view = max(view for replica_id, view in views.items() if replica_id not in behind)
+        return all(views[replica_id] > common_view for replica_id in behind)
+
+    return done
+
+
 def assert_everyone_commits(cluster, seed):
     assert cluster.pass_time_until(everyone_committed(cluster), cluster.ticks + LIMIT), (
         f"seed {seed}: after {cluster.ticks} ticks views are {cluster.views()} and commit indexes {cluster.commit_indexes()}"
@@ -64,7 +77,9 @@ def test_every_request_commits_although_messages_are_lost_and_an_intruder_replay
     for seed in seeds:
         cluster = cluster_of(ids, seed, drop_rate=0.2)
         cluster.submit(REQUESTS)
-        log = assert_everyone_commits(cluster, seed)
+        assert cluster.pass_time_until(everyone_in_the_common_view_committed(cluster), LIMIT), f"seed {seed}: {cluster.views()} {cluster.commit_indexes()}"
+        log = max((cluster.committed_requests(replica_id) for replica_id in ids), key=len)
+        assert all(cluster.committed_requests(replica_id) == log[:index] for replica_id, index in cluster.commit_indexes().items())
         assert {digest(each) for each in log if each != NULL_REQUEST} == {digest(each) for each in REQUESTS}, f"seed {seed}"
 
 

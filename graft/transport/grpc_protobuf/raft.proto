@@ -62,6 +62,7 @@ message Envelope {
         SignedFetch fetch = 16;
         SignedData data = 17;
         InstallSnapshotResponse install_snapshot_response = 18;
+        SignedStatus status = 19;
     }
 }
 
@@ -223,6 +224,22 @@ message Data {
 
 message SignedData {
     Data message = 1;
+    bytes signature = 2;
+}
+
+message Status {
+    string sender = 1;
+    int64 view = 2;
+    bool in_view_change = 3;
+    int64 low_watermark = 4;
+    int64 commit_index = 5;
+    repeated int64 prepared = 6;
+    repeated int64 committed = 7;
+    repeated string view_changes = 8;
+}
+
+message SignedStatus {
+    Status message = 1;
     bytes signature = 2;
 }
 

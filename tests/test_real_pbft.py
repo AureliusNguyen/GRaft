@@ -11,15 +11,18 @@ from pathlib import Path
 import pytest
 
 from graft.pbft.client.client import Client
+from graft.pbft.client.http_client import HttpClient
+from graft.pbft.client.timestamp_file import TimestampFile
 from graft.signing import SignedMessage, generate_private_key, public_key_of
 from graft.transport.http_json.serde import deserialize, serialize
 from tests.test_real_processes import NodeProcess, files_under, free_ports, is_listening, run_script, wait_for
 
 HOST = "127.0.0.1"
 REPLICA_IDS = ("a", "b", "c", "d")
-CLIENT_KEYS = {client_id: generate_private_key() for client_id in ("c1", "c2")}
+CLIENT_KEYS = {client_id: generate_private_key() for client_id in ("c1", "c2", "c3", "c4")}
 PUBLIC_KEY_LINE = re.compile(r"^public_key: ([0-9a-f]{64})$", re.MULTILINE)
 VIEW_LINE = re.compile(r"^replica_id: (\w+), view: (\d+)$")
+BUSY_SECONDS = 15.0
 SET_X = {"op": "set", "key": "x", "value": [1, {"deep": None}]}
 
 
@@ -93,6 +96,9 @@ class PbftProcesses:
     def wait_until_serving(self):
         ports = list(self.client_ports.values()) + list(self.peer_ports.values())
         wait_for(lambda: all(is_listening(port) for port in ports), "every replica to listen", self.running())
+
+    def client_addresses(self):
+        return {replica_id: (HOST, port) for replica_id, port in self.client_ports.items()}
 
     def client(self, client_id="c1"):
         return Client(client_id, CLIENT_KEYS[client_id], self.public_keys)
@@ -387,3 +393,27 @@ def test_a_killed_backup_comes_back_and_is_needed_when_another_one_dies(replicas
     wait_for(lambda: replicas.status("c")["last_applied"] == 1, "c to execute again what it had saved", replicas.running())
     replicas.nodes["d"].kill()
     assert replicas.invoke(client, {"op": "get", "key": "x"}) == {"ok": True, "value": SET_X["value"]}
+
+
+def test_a_busy_cluster_keeps_its_pace(started):
+    replicas = started()
+    finished = []
+    stop = time.monotonic() + BUSY_SECONDS
+
+    def keep_asking(client_id):
+        client = HttpClient(replicas.client(client_id), replicas.client_addresses(), TimestampFile(replicas.data_dir / f"{client_id}.timestamp"))
+        number = 0
+        while time.monotonic() < stop:
+            number += 1
+            client.invoke({"op": "set", "key": client_id, "value": number})
+            finished.append(time.monotonic())
+
+    threads = [threading.Thread(target=keep_asking, args=(client_id,), daemon=True) for client_id in CLIENT_KEYS]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(BUSY_SECONDS + 40)
+    late = [moment for moment in finished if stop - BUSY_SECONDS / 3 <= moment <= stop]
+    assert len(finished) >= 60, f"only {len(finished)} requests finished"
+    assert len(late) >= 15, f"only {len(late)} requests finished in the last {BUSY_SECONDS / 3:.0f} seconds"
+    assert set(replicas.statuses("view").values()) == {0}

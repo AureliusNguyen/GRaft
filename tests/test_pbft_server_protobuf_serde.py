@@ -57,6 +57,7 @@ def test_the_new_slots_keep_the_numbers_they_were_given():
     numbers = {field.name: field.number for field in raft_pb2.Envelope.DESCRIPTOR.fields}
     assert (numbers["request"], numbers["reply"], numbers["fetch"], numbers["data"]) == (14, 15, 16, 17)
     assert numbers["new_view"] == 13
+    assert numbers["status"] == 19
 
 
 @pytest.mark.parametrize("result", [None, 0, 1.5, "text", True, [], [1, [2, [3]]], {"a": {"b": [None]}}])

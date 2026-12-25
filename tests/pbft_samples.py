@@ -1,6 +1,6 @@
 """Keys of clients, signed requests, and signed PBFT messages of every kind, shared by the PBFT tests."""
 
-from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, Status, ViewChange
 from graft.pbft.replica import NULL_REQUEST, Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
@@ -91,6 +91,8 @@ SERVER_SAMPLES = {
     "reply_without_a_result": sign(Reply(sender="c", view=2**33, timestamp=2**40, client="c2", result=None)),
     "fetch": sign(Fetch(sender="d", sequence_number=2**40)),
     "data": sign(Data(sender="a", sequence_number=4, state=STATE)),
+    "status": sign(Status("b", 2**33, False, 4, 2**40, (7, 9), (9,), ())),
+    "status_in_a_view_change": sign(Status("c", 3, True, 0, 0, (), (), ("a", "d"))),
     "data_of_an_empty_state": sign(Data(sender="a", sequence_number=0, state={})),
 }
 SERVER_SLOTS = {
@@ -99,5 +101,7 @@ SERVER_SLOTS = {
     "reply_without_a_result": "reply",
     "fetch": "fetch",
     "data": "data",
+    "status": "status",
+    "status_in_a_view_change": "status",
     "data_of_an_empty_state": "data",
 }

@@ -187,16 +187,6 @@ def test_the_server_ticks_its_replica_once_every_step():
     assert sorted(kinds_sent(server)) == [("a", ViewChange), ("c", ViewChange), ("d", ViewChange)]
 
 
-def test_what_the_replica_resends_is_multicast_too():
-    server = make_server(resend_interval=3)
-    deliver(server, [pre_prepare(FIRST)])
-    server.transport.take_sent()
-    server.step()
-    assert server.transport.sent == []
-    server.step()
-    assert sorted(kinds_sent(server)) == [("a", Prepare), ("c", Prepare), ("d", Prepare)]
-
-
 @pytest.mark.parametrize(
     "junk",
     [

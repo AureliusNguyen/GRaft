@@ -2,7 +2,7 @@ import json
 from dataclasses import asdict
 
 from graft.serialization import MAX_NESTING_DEPTH, MAX_STATE_NESTING_DEPTH, depth_of
-from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, ViewChange
+from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, Status, ViewChange
 from graft.signing import SignedMessage
 
 
@@ -16,6 +16,13 @@ def whole_number(value):
 def text(value):
     if type(value) != str:
         raise ValueError(f"expected text, got {value!r}")
+
+    return value
+
+
+def flag(value):
+    if type(value) != bool:
+        raise ValueError(f"expected true or false, got {value!r}")
 
     return value
 
@@ -83,9 +90,19 @@ FIELDS = {
     Reply: {"sender": text, "view": whole_number, "timestamp": whole_number, "client": text, "result": operation},
     Fetch: {"sender": text, "sequence_number": whole_number},
     Data: {"sender": text, "sequence_number": whole_number, "state": state},
+    Status: {
+        "sender": text,
+        "view": whole_number,
+        "in_view_change": flag,
+        "low_watermark": whole_number,
+        "commit_index": whole_number,
+        "prepared": many(whole_number),
+        "committed": many(whole_number),
+        "view_changes": many(text),
+    },
 }
 
-SIGNED_TYPES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, ViewChange, NewView, Reply, Fetch, Data)}
+SIGNED_TYPES = {cls.__name__: cls for cls in (Request, PrePrepare, Prepare, Commit, Checkpoint, ViewChange, NewView, Reply, Fetch, Data, Status)}
 
 
 def serialize_signed(signed_message) -> str:
