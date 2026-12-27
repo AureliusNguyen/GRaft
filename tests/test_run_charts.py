@@ -1,0 +1,39 @@
+"""The chart program draws every graph from saved results alone."""
+
+import json
+
+import pytest
+
+pytest.importorskip("matplotlib")
+
+import run_charts
+
+
+def results(protocol):
+    return {
+        "protocol": protocol,
+        "load": [{"operation": name, "clients": count, "per_second": 5.0 * count} for name in ("write", "read") for count in (1, 8)],
+        "steady": [30, 0, 31, 29],
+        "failover": {"seconds": [1.0, 3.0, 2.0], "killed_after": 2, "answers_in_each_second": [9, 9, 0, 1, 9]},
+    }
+
+
+@pytest.mark.filterwarnings("ignore:Unable to import Axes3D")
+def test_every_graph_is_drawn_and_says_what_was_measured(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_charts, "RESULTS_DIR", tmp_path)
+    for name, saved in {"raft_http": results("raft"), "pbft_http": results("pbft"), "pbft_http_before_status_messages": {"steady": [7, 3, 0, 0]}}.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(saved))
+    words = {}
+    save = run_charts.save
+
+    def read_and_save(figure, name):
+        texts = figure.texts + [text for axes in figure.axes for text in axes.texts]
+        words[name] = {text.get_text() for text in texts}
+        save(figure, name)
+
+    monkeypatch.setattr(run_charts, "save", read_and_save)
+    run_charts.main()
+    assert all((tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG") for name in ("steady", "failover", "speed"))
+    assert {"22 writes/s on average", "nothing after 2 seconds"} <= words["steady"]
+    assert "writes again after 2.0 s" in words["failover"]
+    assert {"5", "40", "Raft", "PBFT"} <= words["speed"]

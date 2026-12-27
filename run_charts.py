@@ -1,0 +1,181 @@
+# python3 run_charts.py    draw benchmarks/*.png from the results that run_benchmark.py saved
+#
+# Needs matplotlib: pip install matplotlib
+
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+from matplotlib.path import Path as Outline
+from matplotlib.patches import PathPatch
+
+RESULTS_DIR = Path("benchmarks")
+PAPER = "#fbfaf8"
+INK = "#1f1d2b"
+SOFT_INK = "#6b6878"
+HAIRLINE = "#e8e5df"
+FADED = "#b9b5c3"
+COLORS = {"raft": "#5b5bd6", "pbft": "#f2694b"}
+NAMES = {"raft": "Raft", "pbft": "PBFT"}
+FONTS = ["Lato", "Segoe UI", "Helvetica Neue", "Arial", "DejaVu Sans"]
+WIDTH = 10
+DOTS_PER_INCH = 200
+MARGIN = 0.065
+
+
+def load_results(name):
+    return json.loads((RESULTS_DIR / f"{name}.json").read_text())
+
+
+def new_figure(height, title, subtitle, note):
+    figure = plt.figure(figsize=(WIDTH, height), facecolor=PAPER)
+    figure.text(MARGIN, 1 - 0.42 / height, title, fontsize=21, fontweight="bold", color=INK, va="center")
+    figure.text(MARGIN, 1 - 0.82 / height, subtitle, fontsize=12.5, color=SOFT_INK, va="center")
+    figure.text(MARGIN, 0.24 / height, note, fontsize=9.5, color=SOFT_INK, va="center")
+
+    return figure
+
+
+def add_plot(figure, bottom, top, left=MARGIN, right=1 - MARGIN):
+    height = figure.get_figheight()
+    axes = figure.add_axes((left, bottom / height, right - left, (top - bottom) / height), facecolor=PAPER)
+    axes.spines[["top", "right", "left"]].set_visible(False)
+    axes.spines["bottom"].set_color(FADED)
+    axes.tick_params(length=0, labelsize=11, labelcolor=SOFT_INK, pad=7)
+    axes.set_axisbelow(True)
+
+    return axes
+
+
+def add_level_lines(axes, levels):
+    axes.set_yticks(levels)
+    axes.grid(axis="y", color=HAIRLINE, linewidth=1)
+
+
+def draw_column(axes, center, height, width, color):
+    if height == 0:
+        return
+
+    points_wide = axes.transData.transform([(0, 0), (width, 0)])
+    points_high = axes.transData.transform([(0, 0), (0, height)])
+    radius = min(8.0, (points_high[1, 1] - points_high[0, 1]))
+    across = width * radius / (points_wide[1, 0] - points_wide[0, 0])
+    up = height * radius / (points_high[1, 1] - points_high[0, 1])
+    left, right = center - width / 2, center + width / 2
+    corners = [(left, 0), (left, height - up), (left, height), (left + across, height), (right - across, height), (right, height), (right, height - up), (right, 0), (left, 0)]
+    steps = [Outline.MOVETO, Outline.LINETO, Outline.CURVE3, Outline.CURVE3, Outline.LINETO, Outline.CURVE3, Outline.CURVE3, Outline.LINETO, Outline.CLOSEPOLY]
+    axes.add_patch(PathPatch(Outline(corners, steps), facecolor=color, linewidth=0))
+
+
+def save(figure, name):
+    path = RESULTS_DIR / f"{name}.png"
+    figure.savefig(path, dpi=DOTS_PER_INCH, facecolor=PAPER)
+    plt.close(figure)
+    print(f"drew {path}")
+
+
+def draw_steady():
+    before = load_results("pbft_http_before_status_messages")["steady"]
+    after = load_results("pbft_http")["steady"]
+    stalled_after = 1 + max(second for second, count in enumerate(before) if count > 0)
+    figure = new_figure(
+        5.4,
+        "From total stall to steady",
+        "Writes finished each second by a 4-node PBFT cluster with 16 clients writing non-stop",
+        "Before: nodes kept resending every message since the last checkpoint. After: they send only what another node is missing.",
+    )
+    axes = add_plot(figure, 1.0, 4.2, right=0.83)
+    seconds = [second + 0.5 for second in range(len(after))]
+    axes.set_xlim(0, len(after))
+    axes.set_ylim(0, 45)
+    add_level_lines(axes, [0, 20, 40])
+    axes.fill_between(seconds, after, color=COLORS["pbft"], alpha=0.1, linewidth=0)
+
+    for values, color, name, number, lift in (
+        (after, COLORS["pbft"], "After the fix", f"{sum(after) / len(after):.0f} writes/s on average", 5),
+        (before, FADED, "Before", f"nothing after {stalled_after} seconds", 22),
+    ):
+        axes.plot(seconds, values, color=color, linewidth=3, solid_capstyle="round", solid_joinstyle="round", clip_on=False)
+        axes.plot(seconds[-1], values[-1], "o", color=color, markersize=9, markeredgecolor=PAPER, markeredgewidth=2, clip_on=False)
+        axes.annotate(name, (seconds[-1], values[-1]), (14, lift), textcoords="offset points", fontsize=13, fontweight="bold", color=INK)
+        axes.annotate(number, (seconds[-1], values[-1]), (14, lift - 16), textcoords="offset points", fontsize=10.5, color=SOFT_INK)
+
+    axes.set_xticks([0, 5, 10, 15, 20], ["0 s", "5 s", "10 s", "15 s", "20 s"])
+    save(figure, "steady")
+
+
+def draw_failover():
+    figure = new_figure(
+        6.6,
+        "Kill the leader, and the cluster heals itself",
+        "Writes finished each second with 16 clients writing non-stop. Nobody steps in to repair it.",
+        "Median of 5 separate kills: time from killing the leader until the next write is answered.",
+    )
+
+    for position, protocol in enumerate(("raft", "pbft")):
+        failover = load_results(f"{protocol}_http")["failover"]
+        answers, killed_after = failover["answers_in_each_second"], failover["killed_after"]
+        median = sorted(failover["seconds"])[len(failover["seconds"]) // 2]
+        bottom = 3.45 - 2.5 * position
+        axes = add_plot(figure, bottom, bottom + 1.55)
+        axes.set_xlim(0, len(answers))
+        axes.set_ylim(0, 90)
+        add_level_lines(axes, [0, 40, 80])
+
+        for second, count in enumerate(answers):
+            draw_column(axes, second + 0.5, count, 0.72, COLORS[protocol])
+
+        axes.axvline(killed_after, color=INK, linewidth=1.5, linestyle=(0, (4, 3)), ymax=1.12, clip_on=False)
+        axes.annotate("leader killed", (killed_after, 90), (7, 13), textcoords="offset points", fontsize=11, color=INK, va="center")
+        axes.text(0, 116, NAMES[protocol], fontsize=14, fontweight="bold", color=INK, va="center")
+        axes.text(0.95, 116, f"writes again after {median:.1f} s", fontsize=12, color=SOFT_INK, va="center")
+        axes.set_xticks([0, 5, 10, 15], ["0 s", "5 s", "10 s", "15 s"])
+
+    save(figure, "failover")
+
+
+def draw_speed():
+    figure = new_figure(
+        5.4,
+        "What surviving a liar costs",
+        "Writes per second. Raft survives crashed nodes. PBFT also survives nodes that lie.",
+        "Raft with 3 nodes, PBFT with 4, all on one 2-core laptop, every write saved to disk before it counts.",
+    )
+    axes = add_plot(figure, 1.0, 4.0)
+    speeds = {
+        protocol: {row["clients"]: row["per_second"] for row in load_results(f"{protocol}_http")["load"] if row["operation"] == "write"}
+        for protocol in NAMES
+    }
+    client_counts = list(speeds["raft"])
+    top = max(value for by_clients in speeds.values() for value in by_clients.values())
+    axes.set_xlim(-0.5, len(client_counts) - 0.5)
+    axes.set_ylim(0, top * 1.12)
+    axes.set_yticks([])
+
+    for group, clients in enumerate(client_counts):
+        for side, protocol in ((-0.13, "raft"), (0.13, "pbft")):
+            value = speeds[protocol][clients]
+            draw_column(axes, group + side, value, 0.235, COLORS[protocol])
+            axes.annotate(f"{value:.0f}", (group + side, value), (0, 6), textcoords="offset points", ha="center", fontsize=14, fontweight="bold", color=INK)
+
+    for position, protocol in enumerate(NAMES):
+        figure.text(MARGIN + 0.09 * position, 4.27 / 5.4, "\u25cf", fontsize=14, color=COLORS[protocol], va="center")
+        figure.text(MARGIN + 0.02 + 0.09 * position, 4.27 / 5.4, NAMES[protocol], fontsize=12.5, color=INK, va="center")
+
+    axes.set_xticks(range(len(client_counts)), [f"{count} client{'s' if count > 1 else ''}" for count in client_counts], fontsize=12.5)
+    save(figure, "speed")
+
+
+def main():
+    plt.rcParams["font.family"] = [font for font in FONTS if font in matplotlib.font_manager.get_font_names()]
+    draw_steady()
+    draw_failover()
+    draw_speed()
+
+
+if __name__ == "__main__":
+    main()

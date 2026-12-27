@@ -1,0 +1,104 @@
+{
+  "protocol": "raft",
+  "nodes": 3,
+  "transport": "http",
+  "load": [
+    {
+      "operation": "write",
+      "clients": 1,
+      "per_second": 6.2,
+      "median_ms": 160.32512200013116,
+      "p99_ms": 213.92515200000162,
+      "failed": 0
+    },
+    {
+      "operation": "write",
+      "clients": 16,
+      "per_second": 67.7,
+      "median_ms": 161.95193200019276,
+      "p99_ms": 1162.5774770000135,
+      "failed": 0
+    },
+    {
+      "operation": "write",
+      "clients": 64,
+      "per_second": 149.6,
+      "median_ms": 172.10211299993716,
+      "p99_ms": 2158.1159770000795,
+      "failed": 0
+    },
+    {
+      "operation": "read",
+      "clients": 1,
+      "per_second": 9.8,
+      "median_ms": 100.82973399994444,
+      "p99_ms": 158.1841429999713,
+      "failed": 0
+    },
+    {
+      "operation": "read",
+      "clients": 16,
+      "per_second": 101.6,
+      "median_ms": 101.28708899992489,
+      "p99_ms": 1113.4703800000807,
+      "failed": 0
+    },
+    {
+      "operation": "read",
+      "clients": 64,
+      "per_second": 230.4,
+      "median_ms": 102.8708630001347,
+      "p99_ms": 1525.1704219999738,
+      "failed": 0
+    }
+  ],
+  "steady": [
+    86,
+    58,
+    71,
+    66,
+    73,
+    64,
+    63,
+    81,
+    67,
+    55,
+    58,
+    60,
+    60,
+    53,
+    67,
+    51,
+    64,
+    62,
+    73,
+    53
+  ],
+  "failover": {
+    "seconds": [
+      1.1867814239999461,
+      1.114550933999908,
+      1.1354013130001022,
+      1.1618134840000494,
+      1.4758177809999324
+    ],
+    "killed_after": 5,
+    "answers_in_each_second": [
+      72,
+      57,
+      84,
+      65,
+      69,
+      0,
+      35,
+      27,
+      53,
+      40,
+      44,
+      42,
+      47,
+      42,
+      39
+    ]
+  }
+}

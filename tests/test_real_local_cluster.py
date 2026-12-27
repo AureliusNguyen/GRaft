@@ -4,8 +4,9 @@ import time
 
 import pytest
 
+from graft.configuration import load_cluster
 from graft.fault_injection.client import RecordingClient
-from graft.fault_injection.cluster import LocalCluster
+from graft.fault_injection.cluster import LocalCluster, free_addresses
 from graft.linearizability.history import History
 
 WAIT = 20.0
@@ -146,3 +147,51 @@ def test_stop_ends_every_process_even_a_paused_one(tmp_path):
     cluster.pause("a")
     cluster.stop()
     assert all(process.poll() is not None for process in cluster.processes.values())
+
+
+def test_every_client_asks_the_leader_first(cluster, leader):
+    clients = cluster.clients(3)
+    assert len({client.client_id for client in clients}) == 3
+    for client in clients:
+        assert client.addresses[0] == cluster.client_addresses[leader]
+        assert sorted(client.addresses) == sorted(cluster.client_addresses.values())
+        assert client.invoke({"op": "set", "key": "x", "value": client.client_id}) == {"ok": True, "value": client.client_id}
+
+
+def test_the_nodes_are_in_sync_only_when_all_of_them_applied_the_same(cluster, leader):
+    follower = others(cluster, leader)[0]
+    assert cluster.wait_until_in_sync() == leader
+    cluster.cut_off(follower)
+    write(cluster, "without a follower")
+    assert cluster.leader_in_sync() is None
+    with pytest.raises(TimeoutError):
+        cluster.wait_until_in_sync(timeout_seconds=0.2)
+    cluster.reconnect(follower)
+    assert cluster.wait_until_in_sync() in cluster.node_ids
+
+
+def test_a_killed_node_is_not_in_sync(cluster, leader):
+    follower = others(cluster, leader)[0]
+    cluster.kill(follower)
+    assert cluster.leader_in_sync() is None
+    cluster.restart(follower)
+    cluster.wait_until_in_sync()
+
+
+def test_without_relays_the_nodes_talk_to_each_other_directly(tmp_path):
+    direct, relayed = LocalCluster(tmp_path, relayed=False), LocalCluster(tmp_path)
+    assert direct.links == {} and len(relayed.links) == 6
+    for node_id in direct.node_ids:
+        direct.write_cluster_file(node_id)
+        assert load_cluster(direct.cluster_file(node_id)).peer_addresses == direct.peer_addresses
+        relayed.write_cluster_file(node_id)
+        seen = load_cluster(relayed.cluster_file(node_id)).peer_addresses
+        assert {peer for peer in relayed.node_ids if seen[peer] == relayed.peer_addresses[peer]} == {node_id}
+    for link in relayed.links.values():
+        link.stop()
+
+
+def test_ports_come_from_a_range_the_system_never_gives_to_outgoing_connections():
+    addresses = free_addresses(50)
+    assert len(set(addresses)) == 50
+    assert all(20000 <= port < 32000 for _, port in addresses)
