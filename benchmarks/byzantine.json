@@ -1,0 +1,52 @@
+[
+  {
+    "protocol": "raft",
+    "nodes": 3,
+    "lie": "answers",
+    "liars": 1,
+    "answers": 8674,
+    "made_up": 7254,
+    "clients_served": 6,
+    "verdict": "not linearizable"
+  },
+  {
+    "protocol": "pbft",
+    "nodes": 4,
+    "lie": "answers",
+    "liars": 1,
+    "answers": 311,
+    "made_up": 0,
+    "clients_served": 6,
+    "verdict": "linearizable"
+  },
+  {
+    "protocol": "pbft",
+    "nodes": 4,
+    "lie": "stories",
+    "liars": 1,
+    "answers": 323,
+    "made_up": 0,
+    "clients_served": 6,
+    "verdict": "linearizable"
+  },
+  {
+    "protocol": "pbft",
+    "nodes": 4,
+    "lie": "ignores",
+    "liars": 1,
+    "answers": 288,
+    "made_up": 0,
+    "clients_served": 6,
+    "verdict": "linearizable"
+  },
+  {
+    "protocol": "pbft",
+    "nodes": 4,
+    "lie": "answers",
+    "liars": 2,
+    "answers": 955,
+    "made_up": 955,
+    "clients_served": 6,
+    "verdict": "not linearizable"
+  }
+]

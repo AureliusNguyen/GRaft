@@ -44,10 +44,11 @@ def address_text(address):
 
 
 class LocalCluster:
-    def __init__(self, folder, node_ids=("a", "b", "c"), transport="http", relayed=True):
+    def __init__(self, folder, node_ids=("a", "b", "c"), transport="http", relayed=True, traitors=None):
         self.folder = Path(folder)
         self.node_ids = list(node_ids)
         self.transport = transport
+        self.traitors = dict(traitors or {})
         addresses = free_addresses(2 * len(self.node_ids))
         self.peer_addresses = dict(zip(self.node_ids, addresses))
         self.client_addresses = dict(zip(self.node_ids, addresses[len(self.node_ids):]))
@@ -82,7 +83,12 @@ class LocalCluster:
         self.cluster_file(node_id).write_text(json.dumps(self.describe(node_id)))
 
     def node_command(self, command, node_id):
-        return [sys.executable, "run_node.py", command, node_id, self.cluster_file(node_id), self.folder / "data", self.transport]
+        if command == "run" and node_id in self.traitors:
+            program = ["run_traitor.py", self.traitors[node_id]]
+        else:
+            program = ["run_node.py", command]
+
+        return [sys.executable, *program, node_id, self.cluster_file(node_id), self.folder / "data", self.transport]
 
     def start(self):
         for link in self.links.values():

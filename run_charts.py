@@ -1,4 +1,4 @@
-# python3 run_charts.py    draw benchmarks/*.png from the results that run_benchmark.py saved
+# python3 run_charts.py    draw benchmarks/*.png from the results that the other programs saved
 #
 # Needs matplotlib: pip install matplotlib
 
@@ -223,6 +223,32 @@ def draw_race():
     save(figure, "race")
 
 
+def draw_byzantine():
+    shown = (("raft", 1), ("pbft", 1), ("pbft", 2))
+    cases = {(case["protocol"], case["liars"]): case for case in load_results("byzantine") if case["lie"] == "answers"}
+    figure = new_figure(
+        5.4,
+        "One node lies. Who notices?",
+        "Share of answers that were made up by the lying nodes and accepted by a client",
+        "6 clients for 10 seconds. A PBFT client waits for 2 matching signed answers. A Raft client believes the node it asked, and a liar answers fastest.",
+    )
+    axes = add_plot(figure, 1.25, 4.1)
+    axes.set_xlim(-0.5, len(shown) - 0.5)
+    axes.set_ylim(0, 112)
+    axes.set_yticks([])
+    labels = []
+
+    for place, (protocol, liars) in enumerate(shown):
+        case = cases[protocol, liars]
+        share = 100 * case["made_up"] / case["answers"]
+        draw_column(axes, place, share, 0.5, COLORS[protocol])
+        axes.annotate(f"{share:.0f}%", (place, share), (0, 7), textcoords="offset points", ha="center", fontsize=20, fontweight="bold", color=INK)
+        labels.append(f"{NAMES[protocol]}\n{liars} of {case['nodes']} nodes lying")
+
+    axes.set_xticks(range(len(shown)), labels, fontsize=12.5)
+    save(figure, "byzantine")
+
+
 def main():
     plt.rcParams["font.family"] = [font for font in FONTS if font in matplotlib.font_manager.get_font_names()]
     draw_steady()
@@ -230,6 +256,7 @@ def main():
     draw_speed()
     draw_speedup()
     draw_race()
+    draw_byzantine()
 
 
 if __name__ == "__main__":

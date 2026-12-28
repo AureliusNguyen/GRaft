@@ -14,18 +14,19 @@ class Workload:
         self.history = History()
         self.keys = list(keys)
         self.seed = seed
-        self.clients = [
-            RecordingClient(f"client{number}", self.starting_at(number, list(addresses)), self.history)
-            for number in range(client_count)
-        ]
+        self.addresses = list(addresses)
+        self.clients = [self.make_client(number) for number in range(client_count)]
         self.threads = []
         self.stopping = threading.Event()
         self.answered_at = []
 
-    def starting_at(self, number, addresses):
-        home = number % len(addresses)
+    def make_client(self, number):
+        return RecordingClient(f"client{number}", self.starting_at(number), self.history)
 
-        return addresses[home:] + addresses[:home]
+    def starting_at(self, number):
+        home = number % len(self.addresses)
+
+        return self.addresses[home:] + self.addresses[:home]
 
     def start(self):
         self.answered_at.append(time.monotonic())

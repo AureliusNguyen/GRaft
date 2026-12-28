@@ -72,7 +72,7 @@ def run_forever(server, describe_state):
         if time_passed:
             next_tick = time.monotonic() + TICK_SECONDS
 
-def run_raft_node(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
+def run_raft_node(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT, server_type=RaftServer):
     configuration = cluster.configuration
     node_dir = Path(data_dir) / node_id
 
@@ -101,13 +101,13 @@ def run_raft_node(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT)
     )
     transport = TRANSPORTS[transport_name](node_id=node_id, addresses=cluster.peer_addresses, listen_host=listen_host)
     raft_node.restore(persistence.load())
-    server = RaftServer(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)
+    server = server_type(node=raft_node, transport=transport, store=MemoryStore(), persistence=persistence, snapshot_threshold=SNAPSHOT_THRESHOLD)
 
     transport.start()
     RaftApi(server, node_id, cluster.client_addresses, listen_host=listen_host).start()
     run_forever(server, lambda: describe(raft_node))
 
-def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
+def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT, server_type=PbftServer):
     node_dir = Path(data_dir) / replica_id
 
     try:
@@ -136,7 +136,7 @@ def run_replica(replica_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT
 
     listen_host = cluster.configuration[replica_id].listen
     transport = TRANSPORTS[transport_name](node_id=replica_id, addresses=cluster.peer_addresses, listen_host=listen_host)
-    server = PbftServer(replica, transport, MemoryStore(), persistence)
+    server = server_type(replica, transport, MemoryStore(), persistence)
 
     transport.start()
     PbftApi(server, replica_id, cluster.client_addresses, listen_host=listen_host).start()
@@ -172,4 +172,5 @@ def main(command=None, node_id=None, cluster_file=CLUSTER_FILE, data_dir=DATA_DI
     else:
         PROTOCOLS[cluster.protocol].run(node_id, cluster, data_dir, transport_name)
 
-main(*sys.argv[1:])
+if __name__ == "__main__":
+    main(*sys.argv[1:])

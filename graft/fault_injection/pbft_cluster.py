@@ -8,8 +8,8 @@ from graft.signing import generate_private_key, load_private_key, public_key_of
 
 
 class LocalPbftCluster(LocalCluster):
-    def __init__(self, folder, node_ids=("a", "b", "c", "d"), transport="http", relayed=True, client_count=64):
-        super().__init__(folder, node_ids, transport, relayed)
+    def __init__(self, folder, node_ids=("a", "b", "c", "d"), transport="http", relayed=True, client_count=64, traitors=None):
+        super().__init__(folder, node_ids, transport, relayed, traitors)
         self.client_keys = {f"client{number}": generate_private_key() for number in range(client_count)}
         self.public_keys = {}
 
