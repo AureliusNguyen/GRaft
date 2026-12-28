@@ -484,10 +484,18 @@ class Replica:
     def join_view_change(self) -> list:
         higher = sorted((signed.message.view for signed in self.view_changes.values() if signed.message.view > self.view), reverse=True)
 
-        if len(higher) <= self.f:
-            return []
+        if len(higher) > self.f:
+            return self.start_view_change(higher[self.f])
 
-        return self.start_view_change(higher[self.f])
+        if self.primary_has_left():
+            return self.start_view_change()
+
+        return []
+
+    def primary_has_left(self) -> bool:
+        signed = self.view_changes.get(self.primary)
+
+        return signed is not None and signed.message.view > self.view
 
     def requests_to_propose_again(self, view_changes) -> list:
         stable = stable_number(self.latest_checkpoint(view_changes))

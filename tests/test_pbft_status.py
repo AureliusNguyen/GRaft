@@ -71,10 +71,10 @@ def test_a_status_names_the_stable_checkpoint():
 
 def test_a_replica_that_changes_views_says_whose_view_changes_it_has():
     backup = resending("d")
-    backup.handle(view_change("a", view=2))
+    backup.handle(view_change("c", view=2))
     backup.start_view_change()
-    backup.handle(view_change("c"))
-    assert backup.status() == status("d", view=1, in_view_change=True, view_changes=("c",))
+    backup.handle(view_change("a"))
+    assert backup.status() == status("d", view=1, in_view_change=True, view_changes=("a",))
 
 
 def test_a_busy_replica_still_sends_one_status_and_nothing_else():

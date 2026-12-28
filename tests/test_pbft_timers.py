@@ -2,9 +2,12 @@
 
 import dataclasses
 
+import pytest
+
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, Status, ViewChange
 from graft.pbft.replica import RESEND_INTERVAL, VIEW_CHANGE_TIMEOUT, Replica
 from graft.signing import SignedMessage, Signer, digest, generate_private_key, public_key_of
+from tests.pbft_cluster import PbftCluster
 from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
@@ -435,14 +438,14 @@ def test_the_next_primary_gives_itself_a_full_wait_after_announcing_the_new_view
     assert ticks_until_a_view_change(primary) == 10
 
 
-def test_one_view_change_for_a_later_view_moves_nobody():
+def test_one_view_change_from_a_backup_moves_nobody():
     backup = replica("c")
-    assert backup.handle(view_change("a", view=3)) == []
+    assert backup.handle(view_change("d", view=3)) == []
     assert (backup.view, backup.in_view_change) == (0, False)
 
 
 def test_a_replica_joins_a_view_change_once_more_replicas_than_can_lie_want_a_later_view():
-    for first, second in ((("a", 3), ("d", 5)), (("d", 5), ("a", 3))):
+    for first, second in ((("b", 3), ("d", 5)), (("d", 5), ("b", 3))):
         backup = replica("c")
         assert backup.handle(view_change(*first)) == []
         assert backup.handle(view_change(*second)) == [view_change("c", view=3)]
@@ -451,7 +454,7 @@ def test_a_replica_joins_a_view_change_once_more_replicas_than_can_lie_want_a_la
 
 def test_seven_replicas_join_after_three_view_changes_and_take_the_lowest_of_the_three_views():
     backup = replica("g", size=7)
-    assert backup.handle(view_change("a", view=9)) == []
+    assert backup.handle(view_change("d", view=9)) == []
     assert backup.handle(view_change("b", view=4)) == []
     assert backup.handle(view_change("c", view=2)) == [view_change("g", view=2)]
     assert backup.view == 2
@@ -459,14 +462,14 @@ def test_seven_replicas_join_after_three_view_changes_and_take_the_lowest_of_the
 
 def test_two_view_changes_from_the_same_replica_count_once_toward_joining():
     backup = replica("c")
-    backup.handle(view_change("a", view=3))
-    assert backup.handle(view_change("a", view=4)) == []
+    backup.handle(view_change("d", view=3))
+    assert backup.handle(view_change("d", view=4)) == []
     assert backup.view == 0
 
 
 def test_a_forged_view_change_does_not_count_toward_joining():
     backup = replica("c")
-    backup.handle(view_change("a", view=3))
+    backup.handle(view_change("d", view=3))
     assert backup.handle(forged(ViewChange(sender="b", view=3, prepared=()), "d")) == []
     assert backup.view == 0
 
@@ -485,6 +488,47 @@ def test_view_changes_for_the_view_a_replica_is_already_waiting_for_do_not_move_
     assert backup.handle(view_change("a")) == []
     assert backup.handle(view_change("d")) == []
     assert (backup.view, backup.in_view_change) == (1, True)
+
+
+def test_a_primary_that_leaves_its_view_is_followed_at_once():
+    backup = replica("c")
+    assert backup.handle(view_change("a")) == [view_change("c")]
+    assert (backup.view, backup.in_view_change) == (1, True)
+
+
+def test_a_lying_primary_moves_the_others_one_view_and_no_further():
+    backup = replica("c")
+    assert backup.handle(view_change("a", view=50)) == [view_change("c", view=1)]
+    assert backup.handle(view_change("a", view=60)) == []
+    assert backup.view == 1
+
+
+def test_a_view_change_forged_in_the_name_of_the_primary_moves_nobody():
+    backup = replica("c")
+    assert backup.handle(forged(ViewChange(sender="a", view=1, prepared=()), "d")) == []
+    assert (backup.view, backup.in_view_change) == (0, False)
+
+
+def test_enough_view_changes_for_a_later_view_count_before_the_primary_that_left():
+    backup = replica("c")
+    backup.handle(view_change("d", view=5))
+    assert backup.handle(view_change("a", view=3)) == [view_change("c", view=3)]
+
+
+def test_a_replica_does_not_wait_for_a_next_primary_that_has_already_given_up_that_view():
+    backup = replica("d")
+    backup.start_view_change()
+    assert backup.handle(view_change("b", view=1)) == []
+    assert backup.handle(view_change("b", view=2)) == [view_change("d", view=2)]
+
+
+@pytest.mark.parametrize("drop_rate", [0.0, 0.2])
+@pytest.mark.parametrize("seed", range(5))
+def test_a_primary_that_leaves_alone_does_not_split_an_idle_cluster(seed, drop_rate):
+    cluster = PbftCluster("abcd", seed, timers={}, drop_rate=drop_rate)
+    cluster.start_view_change(["a"])
+    together = lambda: set(cluster.views().values()) == {1} and not any(each.in_view_change for each in cluster.honest.values())
+    assert cluster.pass_time_until(together, limit=100)
 
 
 def test_a_replica_that_joins_reports_what_it_prepared():
