@@ -57,14 +57,20 @@ def create(node_id, cluster, data_dir=DATA_DIR):
 
 def run_forever(server, describe_state):
     last_reported = None
+    next_tick = time.monotonic()
 
     while True:
         if describe_state() != last_reported:
             last_reported = describe_state()
             print(f"\n{last_reported}", flush=True)
 
-        server.step()
-        time.sleep(TICK_SECONDS)
+        server.work_arrived.wait(max(0, next_tick - time.monotonic()))
+        server.work_arrived.clear()
+        time_passed = time.monotonic() >= next_tick
+        server.step(time_passed)
+
+        if time_passed:
+            next_tick = time.monotonic() + TICK_SECONDS
 
 def run_raft_node(node_id, cluster, data_dir=DATA_DIR, transport_name=TRANSPORT):
     configuration = cluster.configuration

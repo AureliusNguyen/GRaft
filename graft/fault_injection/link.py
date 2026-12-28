@@ -44,6 +44,9 @@ class Link:
             except OSError:
                 return
 
+            for connection in (source, destination):
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
             with destination:
                 answers = threading.Thread(target=self.copy, args=(destination, source), daemon=True)
                 answers.start()

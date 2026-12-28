@@ -26,12 +26,13 @@ CHANNEL_OPTIONS = [
 
 
 class Receiver(raft_pb2_grpc.RaftServicer):
-    def __init__(self, inbox):
-        self.inbox = inbox
+    def __init__(self, transport):
+        self.transport = transport
 
     def Deliver(self, envelope, context):
         try:
-            self.inbox.put(from_envelope(envelope))
+            self.transport.inbox.put(from_envelope(envelope))
+            self.transport.on_arrival()
         except (ValueError, RecursionError) as error:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
 
@@ -51,7 +52,7 @@ class GrpcTransport(Transport):
     def start(self):
         host, port = self.addresses[self.node_id]
         self.grpc_server = grpc.server(futures.ThreadPoolExecutor(max_workers=SERVER_THREADS), options=SERVER_OPTIONS)
-        raft_pb2_grpc.add_RaftServicer_to_server(Receiver(self.inbox), self.grpc_server)
+        raft_pb2_grpc.add_RaftServicer_to_server(Receiver(self), self.grpc_server)
         self.grpc_server.add_insecure_port(f"{self.listen_host or host}:{port}")
         self.grpc_server.start()
         self.running = True

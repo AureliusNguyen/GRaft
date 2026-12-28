@@ -65,6 +65,7 @@ class RaftNode:
         self.heartbeat_round = 0
         self.acked_round = {peer: 0 for peer in self.peers}
         self.responded = set()
+        self.unanswered = set()
         self.quorum_ticks_remaining = settings.election_timeout
         self.snapshot = None
         self.snapshot_text = None
@@ -246,7 +247,18 @@ class RaftNode:
             
         return heartbeats
     
+    def is_behind(self, peer) -> bool:
+        return self.next_index[peer] <= self.log.last_index or self.acked_round[peer] < self.heartbeat_round
+
+    def replicate(self) -> list:
+        if self.role != Role.LEADER:
+            return []
+
+        return [self.append_entries_for(peer) for peer in self.peers if self.is_behind(peer) and peer not in self.unanswered]
+
     def append_entries_for(self, peer) -> AppendEntries:
+        self.unanswered.add(peer)
+
         if self.next_index[peer] <= self.log.snapshot_index:
             return self.snapshot_chunk_for(peer)    
             
@@ -370,6 +382,7 @@ class RaftNode:
     
     def note_response(self, message):
         self.responded.add(message.sender)
+        self.unanswered.discard(message.sender)
         self.acked_round[message.sender] = max(self.acked_round[message.sender], message.heartbeat_round)
 
     def handle_install_snapshot_response(self, message: InstallSnapshotResponse) -> list:
@@ -513,7 +526,6 @@ class RaftNode:
             return None
 
         self.heartbeat_round += 1
-        self.heartbeat_ticks_remaining = 1
 
         return self.heartbeat_round
 

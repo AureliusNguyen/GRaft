@@ -161,11 +161,11 @@ def test_starting_a_read_changes_nothing_that_would_have_to_be_saved():
 
 
 @pytest.mark.parametrize("peers", [("b", "c"), FIVE, ("b",)])
-def test_starting_a_read_makes_the_very_next_tick_send_the_new_round_to_everyone(peers):
+def test_a_read_sends_the_new_round_to_everyone_at_once(peers):
     node = make_leader(peers)
-    assert node.tick() == []
+    assert node.replicate() == []
     heartbeat_round = node.start_read()
-    sent = node.tick()
+    sent = node.replicate()
     assert sorted(message.receiver for message in sent) == sorted(peers)
     assert all(isinstance(message, AppendEntries) and message.heartbeat_round == heartbeat_round for message in sent)
     assert all(message.entries == () for message in sent)
@@ -178,12 +178,12 @@ def test_without_a_read_heartbeats_keep_their_usual_rhythm():
     assert len(node.tick()) == 2
 
 
-def test_the_rhythm_restarts_after_the_heartbeat_a_read_caused():
+def test_a_read_does_not_change_the_rhythm_of_the_heartbeats():
     node = make_leader()
     node.tick()
     node.start_read()
-    assert len(node.tick()) == 2
-    assert [node.tick() for _ in range(HEARTBEAT - 1)] == [[]] * (HEARTBEAT - 1)
+    assert len(node.replicate()) == 2
+    assert [node.tick() for _ in range(HEARTBEAT - 2)] == [[]] * (HEARTBEAT - 2)
     assert len(node.tick()) == 2
 
 

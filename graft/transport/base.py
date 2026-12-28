@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
 
 class Transport(ABC):
+    on_arrival = staticmethod(lambda: None)
+
     def start(self):
         pass
     

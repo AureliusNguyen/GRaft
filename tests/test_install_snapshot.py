@@ -204,7 +204,9 @@ def test_the_snapshot_carries_the_heartbeat_round():
     walk_back_to_the_snapshot(leader)
     leader.handle(AppendEntriesResponse(sender="c", receiver="a", term=3, success=True, match_index=8))
     heartbeat_round = leader.start_read()
-    sent = leader.tick()
+    sent = []
+    while not sent:
+        sent = leader.tick()
     by_receiver = {message.receiver: message for message in sent}
     assert isinstance(by_receiver["b"], InstallSnapshot)
     assert by_receiver["b"].heartbeat_round == heartbeat_round == 1

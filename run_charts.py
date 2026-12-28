@@ -27,6 +27,12 @@ DOTS_PER_INCH = 200
 MARGIN = 0.065
 
 
+def round_levels(highest) -> list:
+    step = next(step for step in (10, 20, 50, 100, 200, 500, 1000) if highest <= 2.4 * step)
+
+    return [level for level in (0, step, 2 * step) if level <= 1.1 * highest]
+
+
 def load_results(name):
     return json.loads((RESULTS_DIR / f"{name}.json").read_text())
 
@@ -91,8 +97,8 @@ def draw_steady():
     axes = add_plot(figure, 1.0, 4.2, right=0.83)
     seconds = [second + 0.5 for second in range(len(after))]
     axes.set_xlim(0, len(after))
-    axes.set_ylim(0, 45)
-    add_level_lines(axes, [0, 20, 40])
+    axes.set_ylim(0, 1.1 * max(after + before))
+    add_level_lines(axes, round_levels(max(after)))
     axes.fill_between(seconds, after, color=COLORS["pbft"], alpha=0.1, linewidth=0)
 
     for values, color, name, number, lift in (
@@ -113,61 +119,78 @@ def draw_failover():
         6.6,
         "Kill the leader, and the cluster heals itself",
         "Writes finished each second with 16 clients writing non-stop. Nobody steps in to repair it.",
-        "Median of 5 separate kills: time from killing the leader until the next write is answered.",
+        "Times are the median of 5 kills. Raft stays slower here because these clients keep asking the dead leader first.",
     )
 
-    for position, protocol in enumerate(("raft", "pbft")):
-        failover = load_results(f"{protocol}_http")["failover"]
+    failovers = {protocol: load_results(f"{protocol}_http")["failover"] for protocol in ("raft", "pbft")}
+
+    for position, (protocol, failover) in enumerate(failovers.items()):
         answers, killed_after = failover["answers_in_each_second"], failover["killed_after"]
         median = sorted(failover["seconds"])[len(failover["seconds"]) // 2]
         bottom = 3.45 - 2.5 * position
         axes = add_plot(figure, bottom, bottom + 1.55)
         axes.set_xlim(0, len(answers))
-        axes.set_ylim(0, 90)
-        add_level_lines(axes, [0, 40, 80])
+        top = 1.1 * max(answers)
+        axes.set_ylim(0, top)
+        add_level_lines(axes, round_levels(max(answers)))
 
         for second, count in enumerate(answers):
             draw_column(axes, second + 0.5, count, 0.72, COLORS[protocol])
 
         axes.axvline(killed_after, color=INK, linewidth=1.5, linestyle=(0, (4, 3)), ymax=1.12, clip_on=False)
-        axes.annotate("leader killed", (killed_after, 90), (7, 13), textcoords="offset points", fontsize=11, color=INK, va="center")
-        axes.text(0, 116, NAMES[protocol], fontsize=14, fontweight="bold", color=INK, va="center")
-        axes.text(0.95, 116, f"writes again after {median:.1f} s", fontsize=12, color=SOFT_INK, va="center")
+        axes.annotate("leader killed", (killed_after, top), (7, 13), textcoords="offset points", fontsize=11, color=INK, va="center")
+        axes.text(0, 1.29 * top, NAMES[protocol], fontsize=14, fontweight="bold", color=INK, va="center")
+        axes.text(0.95, 1.29 * top, f"writes again after {median:.1f} s", fontsize=12, color=SOFT_INK, va="center")
         axes.set_xticks([0, 5, 10, 15], ["0 s", "5 s", "10 s", "15 s"])
 
     save(figure, "failover")
 
 
+def writes_per_second(name) -> dict:
+    return {row["clients"]: row["per_second"] for row in load_results(name)["load"] if row["operation"] == "write"}
+
+
+def draw_pairs(name, title, subtitle, note, pairs):
+    figure = new_figure(5.4, title, subtitle, note)
+    axes = add_plot(figure, 1.0, 4.0)
+    client_counts = list(pairs[0][2])
+    axes.set_xlim(-0.5, len(client_counts) - 0.5)
+    axes.set_ylim(0, 1.12 * max(value for _, _, speeds in pairs for value in speeds.values()))
+    axes.set_yticks([])
+
+    for position, (label, color, speeds) in enumerate(pairs):
+        figure.text(MARGIN + 0.1 * position, 4.27 / 5.4, "\u25cf", fontsize=14, color=color, va="center")
+        figure.text(MARGIN + 0.02 + 0.1 * position, 4.27 / 5.4, label, fontsize=12.5, color=INK, va="center")
+
+        for group, clients in enumerate(client_counts):
+            center, value = group - 0.13 + 0.26 * position, speeds[clients]
+            draw_column(axes, center, value, 0.235, color)
+            axes.annotate(f"{value:,.0f}", (center, value), (0, 6), textcoords="offset points", ha="center", fontsize=14, fontweight="bold", color=INK)
+
+    axes.set_xticks(range(len(client_counts)), [f"{count} client{'s' if count > 1 else ''}" for count in client_counts], fontsize=12.5)
+    save(figure, name)
+
+
 def draw_speed():
-    figure = new_figure(
-        5.4,
+    draw_pairs(
+        "speed",
         "What surviving a liar costs",
         "Writes per second. Raft survives crashed nodes. PBFT also survives nodes that lie.",
         "Raft with 3 nodes, PBFT with 4, all on one 2-core laptop, every write saved to disk before it counts.",
+        [(NAMES[protocol], COLORS[protocol], writes_per_second(f"{protocol}_http")) for protocol in NAMES],
     )
-    axes = add_plot(figure, 1.0, 4.0)
-    speeds = {
-        protocol: {row["clients"]: row["per_second"] for row in load_results(f"{protocol}_http")["load"] if row["operation"] == "write"}
-        for protocol in NAMES
-    }
-    client_counts = list(speeds["raft"])
-    top = max(value for by_clients in speeds.values() for value in by_clients.values())
-    axes.set_xlim(-0.5, len(client_counts) - 0.5)
-    axes.set_ylim(0, top * 1.12)
-    axes.set_yticks([])
 
-    for group, clients in enumerate(client_counts):
-        for side, protocol in ((-0.13, "raft"), (0.13, "pbft")):
-            value = speeds[protocol][clients]
-            draw_column(axes, group + side, value, 0.235, COLORS[protocol])
-            axes.annotate(f"{value:.0f}", (group + side, value), (0, 6), textcoords="offset points", ha="center", fontsize=14, fontweight="bold", color=INK)
 
-    for position, protocol in enumerate(NAMES):
-        figure.text(MARGIN + 0.09 * position, 4.27 / 5.4, "\u25cf", fontsize=14, color=COLORS[protocol], va="center")
-        figure.text(MARGIN + 0.02 + 0.09 * position, 4.27 / 5.4, NAMES[protocol], fontsize=12.5, color=INK, va="center")
-
-    axes.set_xticks(range(len(client_counts)), [f"{count} client{'s' if count > 1 else ''}" for count in client_counts], fontsize=12.5)
-    save(figure, "speed")
+def draw_speedup():
+    before, after = writes_per_second("raft_http_before_speedup"), writes_per_second("raft_http")
+    busiest = max(after)
+    draw_pairs(
+        "speedup",
+        f"{after[busiest] / before[busiest]:.1f} times more writes, same laptop",
+        "Writes per second of a 3-node Raft cluster",
+        "Before: nodes slept between steps and opened a connection per message. After: they wake when work arrives.",
+        [("Before", FADED, before), ("After", COLORS["raft"], after)],
+    )
 
 
 def main():
@@ -175,6 +198,7 @@ def main():
     draw_steady()
     draw_failover()
     draw_speed()
+    draw_speedup()
 
 
 if __name__ == "__main__":

@@ -95,6 +95,14 @@ def write(server, key, value):
     assert future.result(timeout=0) == {"ok": True, "value": value}
 
 
+def finish_read(server, future):
+    for _ in range(4):
+        server.step()
+        if not future.done():
+            echo(server, "b")
+    return future.result(timeout=0)
+
+
 def heartbeats(server, since=0):
     return [message for message in server.transport.sent[since:] if isinstance(message, AppendEntries)]
 
@@ -140,7 +148,9 @@ def test_a_leader_with_followers_does_not_answer_before_one_of_them_echoes():
 
 def test_a_read_causes_a_heartbeat_round_in_the_same_step():
     server = make_leader()
-    server.step()
+    for peer in ("b", "c"):
+        echo(server, peer)
+    server.step(time_passed=False)
     before = len(server.transport.sent)
     server.read(get_command("x"))
     server.step()
@@ -214,11 +224,7 @@ def test_a_read_sees_everything_committed_before_it_was_given():
     server = make_leader()
     for number in range(5):
         write(server, "x", number)
-        future = server.read(get_command("x"))
-        server.step()
-        echo(server, "b")
-        server.step()
-        assert future.result(timeout=0) == {"ok": True, "value": number}
+        assert finish_read(server, server.read(get_command("x"))) == {"ok": True, "value": number}
 
 
 def test_a_read_on_a_follower_is_refused_and_names_the_leader():
@@ -352,11 +358,7 @@ def test_writes_and_reads_given_together_are_all_answered():
     server.step()
     assert written.result(timeout=0) == {"ok": True, "value": "new"}
     assert read.result(timeout=0)["value"] in ("old", "new")
-    later = server.read(get_command("x"))
-    server.step()
-    echo(server, "b")
-    server.step()
-    assert later.result(timeout=0) == {"ok": True, "value": "new"}
+    assert finish_read(server, server.read(get_command("x"))) == {"ok": True, "value": "new"}
 
 
 def break_the_store_after(server, good_queries):

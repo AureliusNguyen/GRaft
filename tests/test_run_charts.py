@@ -21,19 +21,21 @@ def results(protocol):
 @pytest.mark.filterwarnings("ignore:Unable to import Axes3D")
 def test_every_graph_is_drawn_and_says_what_was_measured(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(run_charts, "RESULTS_DIR", tmp_path)
-    for name, saved in {"raft_http": results("raft"), "pbft_http": results("pbft"), "pbft_http_before_status_messages": {"steady": [7, 3, 0, 0]}}.items():
+    slow = {"load": [{"operation": "write", "clients": count, "per_second": 2.0 * count} for count in (1, 8)]}
+    for name, saved in {"raft_http": results("raft"), "pbft_http": results("pbft"), "pbft_http_before_status_messages": {"steady": [7, 3, 0, 0]}, "raft_http_before_speedup": slow}.items():
         (tmp_path / f"{name}.json").write_text(json.dumps(saved))
     words = {}
     save = run_charts.save
 
     def read_and_save(figure, name):
-        texts = figure.texts + [text for axes in figure.axes for text in axes.texts]
+        texts = figure.texts + [text for axes in figure.axes for text in [*axes.texts, *axes.get_xticklabels()]]
         words[name] = {text.get_text() for text in texts}
         save(figure, name)
 
     monkeypatch.setattr(run_charts, "save", read_and_save)
     run_charts.main()
-    assert all((tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG") for name in ("steady", "failover", "speed"))
+    assert all((tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG") for name in ("steady", "failover", "speed", "speedup"))
     assert {"22 writes/s on average", "nothing after 2 seconds"} <= words["steady"]
     assert "writes again after 2.0 s" in words["failover"]
     assert {"5", "40", "Raft", "PBFT"} <= words["speed"]
+    assert {"2.5 times more writes, same laptop", "Before", "After", "2", "16", "5", "40"} <= words["speedup"]

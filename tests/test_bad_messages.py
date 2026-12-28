@@ -224,7 +224,7 @@ def test_forged_messages_do_not_put_a_server_into_repair():
     assert server.status["health"] == "ok"
     assert server.node.role == Role.LEADER and server.node.current_term == 1
     assert len(persistence.saves) == saves
-    assert len(server.transport.sent) == 8
+    assert len(server.transport.sent) == 16
     assert {message.receiver for message in server.transport.sent} == {"b", "c"}
 
 

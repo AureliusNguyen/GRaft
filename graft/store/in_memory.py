@@ -49,13 +49,15 @@ class MemoryStore(Store):
         return result
 
     def forget_old_requests(self, index):
-        oldest_kept = index - self.dedup_window
+        while self.requests:
+            oldest = next(iter(self.requests))
+            applied_at, _ = self.requests[oldest]
 
-        for request_id, (applied_at, result) in list(self.requests.items()):
-            if applied_at <= oldest_kept:
-                del self.requests[request_id] 
-    
-    
+            if applied_at > index - self.dedup_window:
+                return
+
+            del self.requests[oldest]
+
     def result_of(self, request_id):
         if request_id not in self.requests:
             return None
@@ -112,5 +114,5 @@ class MemoryStore(Store):
         snapshot = copy.deepcopy(snapshot)
         self.applied_index = snapshot["last_applied"]
         self.data = snapshot["data"]
-        self.requests = {request_id: (applied_at, result) for request_id, (applied_at, result) in snapshot["requests"].items()}
+        self.requests = {request_id: (applied_at, result) for request_id, (applied_at, result) in sorted(snapshot["requests"].items(), key=lambda request: request[1][0])}
         

@@ -1,8 +1,9 @@
 import http.client
 import queue
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+from graft.http_server import HttpServer
 from graft.transport.base import Transport
 from graft.transport.http_json.serde import serialize, deserialize
 
@@ -28,7 +29,7 @@ class HttpJsonTransport(Transport):
     def start(self):
         self.running = True
         host, port = self.addresses[self.node_id]
-        self.http_server = ThreadingHTTPServer((self.listen_host or host, port), self.make_handler())
+        self.http_server = HttpServer((self.listen_host or host, port), self.make_handler())
         threading.Thread(target=self.http_server.serve_forever, args=(POLL_SECONDS, ), daemon=True).start()
 
         for peer in self.outboxes:
@@ -61,10 +62,16 @@ class HttpJsonTransport(Transport):
             
     
     def make_handler(self):
-        inbox = self.inbox
+        transport = self
         
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def do_POST(self):
+                if not transport.running:
+                    self.send_error(503)
+                    return
+
                 if self.path != PATH:
                     self.send_error(404)
                     return
@@ -73,12 +80,14 @@ class HttpJsonTransport(Transport):
                 
                 try:
                     message = deserialize(body)
-                    inbox.put(message)
+                    transport.inbox.put(message)
+                    transport.on_arrival()
                 except (ValueError, RecursionError):
                     self.send_error(400)
                     return
                 
                 self.send_response(200)
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 
             def log_message(self, *args):
@@ -89,6 +98,7 @@ class HttpJsonTransport(Transport):
     def send_loop(self, peer):
         host, port = self.addresses[peer]
         outbox = self.outboxes[peer]
+        connection = http.client.HTTPConnection(host, port, timeout=SEND_TIMEOUT_SECONDS)
         
         while self.running:
             try:
@@ -97,10 +107,9 @@ class HttpJsonTransport(Transport):
                 continue
             
             try:
-                connection = http.client.HTTPConnection(host, port, timeout=SEND_TIMEOUT_SECONDS)
                 connection.request("POST", PATH, body=serialize(message))
                 connection.getresponse().read()
+            except (OSError, http.client.HTTPException, TypeError, ValueError):
                 connection.close()
-                
-            except (OSError, TypeError, ValueError):
-                pass
+
+        connection.close()

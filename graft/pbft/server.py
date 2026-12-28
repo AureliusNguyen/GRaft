@@ -2,6 +2,7 @@ import hashlib
 import queue
 import json
 import copy
+import threading
 from concurrent.futures import Future
 
 from graft.pbft.messages import Reply, Request, Data, Fetch, Status
@@ -28,6 +29,8 @@ class PbftServer:
         self.persistence = persistence
         self.checkpoint_interval = checkpoint_interval
         self.latest_replies = {}
+        self.work_arrived = threading.Event()
+        transport.on_arrival = self.work_arrived.set
         self.submitted = queue.Queue()
         self.pending = []
         self.fetch_interval = fetch_interval
@@ -46,6 +49,7 @@ class PbftServer:
     def submit(self, signed) -> Future:
         future = Future()
         self.submitted.put((signed, future))
+        self.work_arrived.set()
         return future
 
     @property
@@ -61,15 +65,17 @@ class PbftServer:
             "last_applied": self.store.last_applied,
         }
 
-    def step(self):
+    def step(self, time_passed=True):
         self.handle_submitted()
 
         for signed in self.transport.receive():
             self.handle(signed)
 
-        self.multicast(self.replica.tick())
+        if time_passed:
+            self.multicast(self.replica.tick())
+
         self.execute_committed()
-        self.fetch_missing_state()
+        self.fetch_missing_state(time_passed)
         self.save()
         self.send_outgoing()
         self.answer_clients()
@@ -169,12 +175,13 @@ class PbftServer:
     def needs_state(self) -> bool:
         return self.store.last_applied < self.replica.low_watermark
     
-    def fetch_missing_state(self):
+    def fetch_missing_state(self, time_passed):
         if not self.needs_state():
             self.fetch_ticks_remaining = 0
             return
         
-        self.fetch_ticks_remaining -= 1
+        if time_passed:
+            self.fetch_ticks_remaining -= 1
         
         if self.fetch_ticks_remaining > 0:
             return

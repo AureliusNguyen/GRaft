@@ -58,6 +58,9 @@ class FakeNode:
         self.journal.append(("tick", None))
         return ["from tick #1", "from tick #2"]
 
+    def replicate(self):
+        return []
+
 
 class FakeStore(Store):
     def __init__(self, journal, already_applied=0):
@@ -268,7 +271,7 @@ def test_a_real_node_runs_for_election_and_leads_through_the_server():
 
     journal.clear()
     transport.arriving = [
-        AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=0)
+        AppendEntriesResponse(sender="b", receiver="a", term=1, success=True, match_index=1)
     ]
     server.step()
     assert transport.sent() == []

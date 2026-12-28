@@ -1,4 +1,5 @@
 import queue
+import threading
 from concurrent.futures import Future
 from graft.raft.node import Role, is_configuration
 
@@ -14,6 +15,8 @@ class RaftServer:
         self.node = node
         self.transport = transport
         self.store = store
+        self.work_arrived = threading.Event()
+        transport.on_arrival = self.work_arrived.set
         self.submitted = queue.Queue()
         self.pending = {}
         self.in_progress = {}
@@ -32,7 +35,7 @@ class RaftServer:
         for message in messages:
             self.transport.send(message)
         
-    def run_step(self):
+    def run_step(self, time_passed):
         self.propose_submitted()
         self.propose_member_changes()
         self.start_reads()
@@ -43,23 +46,24 @@ class RaftServer:
             self.save()
             self.send_all(replies)
         
-        tick_replies = self.node.tick()
+        messages = self.node.tick() if time_passed else []
+        messages += self.node.replicate()
         self.save()
-        self.send_all(tick_replies)
+        self.send_all(messages)
         self.fail_lost()
         self.apply_commit()
         self.take_snapshot()
         self.answer_reads()
         self.status = self.describe()
         
-    def step(self):
+    def step(self, time_passed=True):
         if self.failure is not None:
             self.transport.receive()
             self.refuse_everything()
             return
 
         try:
-            self.run_step()
+            self.run_step(time_passed)
         except Exception as error:
             self.fail(error)
     
@@ -107,11 +111,13 @@ class RaftServer:
     def submit(self, command) -> Future:
         future = Future()
         self.submitted.put((command, future))
+        self.work_arrived.set()
         return future
     
     def read(self, command) -> Future:
         future = Future()
         self.reads_submitted.put((command, future))
+        self.work_arrived.set()
         return future
     
     def refuse_queue(self, waiting, refusal):
@@ -274,6 +280,7 @@ class RaftServer:
     def submit_member(self, change, node_id):
         future = Future()
         self.members_submitted.put(((change, node_id), future))
+        self.work_arrived.set()
         return future
 
     def propose_member_changes(self):

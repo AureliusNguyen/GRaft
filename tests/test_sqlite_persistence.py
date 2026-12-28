@@ -455,6 +455,7 @@ import json
 import os
 import random
 import sys
+from types import SimpleNamespace
 from graft.raft.log import LogEntry
 from graft.raft.messages import InstallSnapshot
 from graft.raft.node import RaftNode, Settings
@@ -466,7 +467,7 @@ persistence = SQLitePersistence(sys.argv[1])
 persistence.save(1, "b", 1, (LogEntry(1, None),))
 node = RaftNode(Settings(node_id="a", peers=["b", "c"], election_timeout=10, heartbeat_interval=3), random.Random(1))
 node.restore(persistence.load())
-server = RaftServer(node, None, MemoryStore(), persistence)
+server = RaftServer(node, SimpleNamespace(), MemoryStore(), persistence)
 state = {"last_applied": 10, "data": {"x": 1}, "requests": {}}
 node.handle(InstallSnapshot(sender="b", receiver="a", term=5, snapshot_index=10, snapshot_term=5, offset=0, data=json.dumps(state), done=True))
 persistence.save = lambda *arguments: os._exit(7)
@@ -475,3 +476,11 @@ server.save()
     result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=REPO, timeout=30)
     assert result.returncode == 7
     assert reopened_state(path) == SavedState(1, "b", (LogEntry(1, None),))
+
+
+def test_every_save_is_appended_to_a_log_and_reaches_the_disk_before_it_counts(path):
+    for start in (SQLitePersistence.create, SQLitePersistence.open):
+        persistence = start(path)
+        assert persistence.conn.execute("pragma journal_mode").fetchone() == ("wal",)
+        assert persistence.conn.execute("pragma synchronous").fetchone() == (2,)
+        persistence.close()
