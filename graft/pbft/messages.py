@@ -14,7 +14,7 @@ class PrePrepare:
     view: int
     sequence_number: int
     digest: str
-    request: object
+    requests: tuple
 
 
 @dataclass(frozen=True)

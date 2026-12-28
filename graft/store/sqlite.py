@@ -27,7 +27,7 @@ class SQLiteStore(Store):
 
         return {key: json.loads(value) for key, value in rows}
 
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         applied_index = self.last_applied
 
         if index <= applied_index:
@@ -37,13 +37,13 @@ class SQLiteStore(Store):
             raise ValueError("Command index is out of order")
 
         else:
-            # One transaction: the data change and the applied index are saved together or not at all.
+            # One transaction: the data changes and the applied index are saved together or not at all.
             with self.conn:
                 self.conn.execute("update progress set last_applied = ? where id = 1", (index,))
-                result = self.answer(index, command)
+                results = [self.answer(index, command) for command in commands]
                 self.conn.execute("delete from requests where applied_index <= ?", (index - self.dedup_window,))
                 
-                return result
+                return results
             
     def answer(self, index, command):
         if not isinstance(command, dict) or "request_id" not in command:

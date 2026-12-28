@@ -8,7 +8,7 @@ from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate
 from graft.pbft.replica import RESEND_INTERVAL, VIEW_CHANGE_TIMEOUT, Replica
 from graft.signing import SignedMessage, Signer, digest, generate_private_key, public_key_of
 from tests.pbft_cluster import PbftCluster
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, batch, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS}
@@ -27,8 +27,8 @@ def public_keys(size=4):
     return {replica_id: public_key_of(KEYS[replica_id]) for replica_id in IDS[:size]}
 
 
-def replica(replica_id, size=4, timeout=10, resend=NEVER, log_size=8):
-    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS, log_size=log_size, view_change_timeout=timeout, resend_interval=resend)
+def replica(replica_id, size=4, timeout=10, resend=NEVER, log_size=8, window=1):
+    return Replica(replica_id, KEYS[replica_id], public_keys(size), CLIENT_PUBLIC_KEYS, log_size=log_size, view_change_timeout=timeout, resend_interval=resend, window=window)
 
 
 def resending(replica_id, size=4, log_size=8):
@@ -48,15 +48,15 @@ def primary_of(view, size=4):
 
 
 def pre_prepare(request=REQUEST, sequence_number=1, view=0):
-    return sign(PrePrepare(sender=primary_of(view), view=view, sequence_number=sequence_number, digest=digest(request), request=request))
+    return sign(PrePrepare(sender=primary_of(view), view=view, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)))
 
 
 def prepare(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def commit(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def checkpoint(sender, sequence_number, state=STATE):
@@ -139,7 +139,7 @@ def test_the_timers_have_defaults_and_a_message_is_sent_again_well_before_the_vi
 
 
 def test_the_primary_proposes_a_request_it_is_handed():
-    primary = replica("a")
+    primary = replica("a", window=2)
     assert primary.handle_request(REQUEST) == [pre_prepare(REQUEST, 1)]
     assert primary.handle_request(OTHER) == [pre_prepare(OTHER, 2)]
     assert primary.sequence_number == 2
@@ -177,17 +177,18 @@ def test_a_request_refused_at_the_high_water_mark_is_proposed_when_it_is_handed_
     assert primary.handle_request(REQUEST) == [pre_prepare(REQUEST, 3)]
 
 
-def test_the_next_primary_proposes_a_request_it_was_handed_as_a_backup_when_it_is_handed_over_again():
+def test_the_next_primary_proposes_a_request_it_was_handed_as_a_backup_when_it_takes_over():
     primary = replica("b")
     assert primary.handle_request(REQUEST) == []
     primary.handle(view_change("c"))
-    primary.handle(view_change("d"))
+    sent = primary.handle(view_change("d"))
     assert primary.primary == "b"
-    assert primary.handle_request(REQUEST) == [pre_prepare(REQUEST, 1, view=1)]
+    assert sent[-1] == pre_prepare(REQUEST, 1, view=1)
+    assert primary.handle_request(REQUEST) == []
 
 
 def test_the_next_primary_does_not_propose_twice_what_the_new_view_already_proposes_again():
-    primary = replica("b")
+    primary = replica("b", window=2)
     primary.handle(view_change("c", certificates=[certificate(REQUEST, 1)]))
     primary.handle(view_change("d"))
     assert primary.handle_request(REQUEST) == []

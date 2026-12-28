@@ -67,10 +67,10 @@ class FakeStore(Store):
         self.journal = journal
         self.applied = already_applied
 
-    def apply(self, index, command):
-        self.journal.append(("apply", index, command))
+    def apply_all(self, index, commands):
+        self.journal += [("apply", index, command) for command in commands]
         self.applied = index
-        return {"ok": True, "value": None}
+        return [{"ok": True, "value": None} for command in commands]
 
     @property
     def last_applied(self):

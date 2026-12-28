@@ -4,7 +4,7 @@ import pytest
 
 from graft.pbft.messages import Commit, PrePrepare
 from graft.signing import Signer, digest
-from tests.pbft_samples import signed_request
+from tests.pbft_samples import batch, signed_request
 from tests.pbft_server_cluster import PbftServerCluster
 
 FOUR = ("a", "b", "c", "d")
@@ -23,6 +23,10 @@ def expected_data(count):
     return data
 
 
+def everyone_caught_up(cluster):
+    return lambda: set(cluster.last_applied().values()) == {max(cluster.executed)}
+
+
 def results_of(cluster):
     return {operation["value"]: result for operation, signed, result in cluster.accepted}
 
@@ -33,7 +37,7 @@ def test_four_servers_execute_every_request_and_every_client_accepts_its_results
     cluster.ask_everyone(writes(24))
     assert cluster.run_until(cluster.all_answered)
     assert results_of(cluster) == {number: {"ok": True, "value": number} for number in range(24)}
-    assert cluster.run_until(lambda: set(cluster.last_applied().values()) == {24})
+    assert cluster.run_until(everyone_caught_up(cluster))
     assert all(data == expected_data(24) for data in cluster.data().values())
     assert set(cluster.views().values()) == {0}
 
@@ -71,7 +75,7 @@ def test_one_crashed_replica_does_not_stop_the_cluster(crashed, seed):
     cluster.ask_everyone(writes(12))
     assert cluster.run_until(cluster.all_answered)
     assert len(cluster.accepted) == 12
-    assert cluster.run_until(lambda: set(cluster.last_applied().values()) == {max(cluster.executed)})
+    assert cluster.run_until(everyone_caught_up(cluster))
     assert all(data == expected_data(12) for data in cluster.data().values())
     assert all(view >= 1 for view in cluster.views().values()) == (crashed == "a")
 
@@ -110,7 +114,7 @@ def test_requests_replayed_by_an_intruder_are_never_executed_again(seed):
     assert cluster.run_until(cluster.all_answered)
     for _ in range(100):
         cluster.step()
-    assert len([command for command in cluster.executed.values() if command is not None]) == 24
+    assert sum(len(commands) for commands in cluster.executed.values()) == 24
     assert all(data == expected_data(24) for data in cluster.data().values())
 
 
@@ -128,7 +132,7 @@ def test_a_request_handed_to_one_backup_is_relayed_and_executed_without_a_view_c
 @pytest.mark.parametrize("liars", [(), ("b",)])
 def test_checkpoints_of_the_real_state_become_stable_and_the_log_is_cut(liars):
     cluster = PbftServerCluster(FOUR, 2, liars=liars, log_size=8, checkpoint_interval=4)
-    cluster.ask_everyone(writes(30))
+    cluster.ask("c1", writes(30))
     assert cluster.run_until(cluster.all_answered)
     assert cluster.run_until(lambda: set(cluster.low_watermarks().values()) == {28})
     assert set(cluster.last_applied().values()) == {30}
@@ -143,10 +147,10 @@ def test_a_lying_primary_that_proposes_an_old_request_again_gets_it_committed_an
     second = signed_request({"op": "set", "key": "x", "value": 2}, 2, "c1")
     liar = Signer("a", cluster.keys["a"])
     for sequence_number, request in enumerate([first, second, first, first], start=1):
-        for kind in (PrePrepare(sender="a", view=0, sequence_number=sequence_number, digest=digest(request), request=request), Commit(sender="a", view=0, sequence_number=sequence_number, digest=digest(request))):
+        for kind in (PrePrepare(sender="a", view=0, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)), Commit(sender="a", view=0, sequence_number=sequence_number, digest=digest(batch(request)))):
             for receiver in ("b", "c", "d"):
                 cluster.network.send("a", receiver, liar.sign(kind))
     assert cluster.run_until(lambda: set(cluster.last_applied().values()) == {4}, limit=30)
     assert all(server.replica.commit_index == 4 for server in cluster.honest.values())
     assert all(data == {"x": 2} for data in cluster.data().values())
-    assert [cluster.executed[number] for number in (1, 2, 3, 4)] == [first.message.operation, second.message.operation, None, None]
+    assert [cluster.executed[number] for number in (1, 2, 3, 4)] == [[first.message.operation], [second.message.operation], [], []]

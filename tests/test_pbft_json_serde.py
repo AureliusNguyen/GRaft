@@ -9,7 +9,7 @@ from graft.raft.messages import RequestVote
 from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.http_json.serde import deserialize, serialize
-from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
+from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, VIEW_CHANGES, batch, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
 
 JUNK = [None, True, 0, -1, 2**70, 1.5, "", "x", "00", [], {}, [[]], [0], {"message": 0}, {"x": {}}]
 
@@ -73,7 +73,7 @@ def test_a_serialized_prepare_shows_its_kind_its_message_and_its_signature_in_he
     signed = prepare("c")
     assert as_data(signed) == {
         "type": "Prepare",
-        "message": {"sender": "c", "view": 0, "sequence_number": 1, "digest": digest(REQUEST)},
+        "message": {"sender": "c", "view": 0, "sequence_number": 1, "digest": digest(batch(REQUEST))},
         "signature": signed.signature.hex(),
     }
 
@@ -81,7 +81,7 @@ def test_a_serialized_prepare_shows_its_kind_its_message_and_its_signature_in_he
 def test_a_serialized_pre_prepare_carries_the_signed_request_inside():
     data = as_data(pre_prepare())
     assert data["type"] == "PrePrepare"
-    assert data["message"]["request"] == {
+    assert data["message"]["requests"][0] == {
         "message": {"operation": REQUEST.message.operation, "timestamp": 7, "client": "c1"},
         "signature": REQUEST.signature.hex(),
     }
@@ -103,8 +103,8 @@ def test_everything_inside_a_new_view_comes_back_as_tuples_of_signed_messages():
     assert type(first.message.prepared) is tuple and type(first.message.checkpoint) is tuple
     found = first.message.prepared[0]
     assert type(found) is PreparedCertificate and type(found.prepares) is tuple
-    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is SignedMessage
-    assert type(found.pre_prepare.message.request.message) is Request
+    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.requests[0]) is SignedMessage
+    assert type(found.pre_prepare.message.requests[0].message) is Request
     assert type(found.prepares[0].message) is Prepare
     assert type(first.message.checkpoint[0].message) is Checkpoint
     assert type(back.pre_prepares[0].message) is PrePrepare
@@ -125,7 +125,7 @@ def test_a_replica_prepares_and_commits_with_messages_that_came_over_the_wire():
         backup.handle(deserialize(serialize(signed)))
     assert backup.prepared(1)
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 @pytest.mark.parametrize("operation", [None, 0, 1.5, "text", True, [], [1, [2, [3]]], {"a": {"b": [None]}}])
@@ -133,14 +133,14 @@ def test_an_operation_can_be_any_json_value(operation):
     signed = pre_prepare(signed_request(operation))
     back = deserialize(serialize(signed))
     assert back == signed
-    assert type(back.message.request.message.operation) is type(operation)
+    assert type(back.message.requests[0].message.operation) is type(operation)
 
 
 def test_an_operation_keyed_by_numbers_arrives_keyed_by_text_with_the_same_digest_and_a_good_signature():
     request = signed_request({1: "one", 2: {3: "three"}})
     back = deserialize(serialize(pre_prepare(request)))
-    assert back.message.request.message.operation == {"1": "one", "2": {"3": "three"}}
-    assert digest(back.message.request) == back.message.digest == digest(request)
+    assert back.message.requests[0].message.operation == {"1": "one", "2": {"3": "three"}}
+    assert digest(back.message.requests) == back.message.digest == digest(batch(request))
     assert Verifier(PUBLIC_KEYS).verify(back) is True
 
 
@@ -275,16 +275,16 @@ def request_shaped(message, signature="00"):
 )
 def test_a_request_of_the_wrong_shape_is_refused(bad):
     data = as_data(pre_prepare())
-    data["message"]["request"] = bad
+    data["message"]["requests"][0] = bad
     with pytest.raises(ValueError):
         deserialize(json.dumps(data))
 
 
 def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_refuse():
     data = as_data(pre_prepare())
-    data["message"]["request"]["signature"] = "00"
+    data["message"]["requests"][0]["signature"] = "00"
     arrived = deserialize(json.dumps(data))
-    assert arrived.message.request == SignedMessage(REQUEST.message, b"\x00")
+    assert arrived.message.requests == (SignedMessage(REQUEST.message, b"\x00"),)
     backup = replica("c")
     assert backup.handle(arrived) == []
     assert backup.pre_prepares == {}
@@ -294,7 +294,7 @@ def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_ref
 def test_an_operation_with_a_number_that_is_not_a_real_number_is_refused(bad):
     text = serialize(pre_prepare(signed_request("the operation")))
     assert text.count('"the operation"') == 1
-    assert deserialize(text.replace('"the operation"', "[1.5, 1e300, -2.5e-300]")).message.request.message.operation == [1.5, 1e300, -2.5e-300]
+    assert deserialize(text.replace('"the operation"', "[1.5, 1e300, -2.5e-300]")).message.requests[0].message.operation == [1.5, 1e300, -2.5e-300]
     with pytest.raises(ValueError):
         deserialize(text.replace('"the operation"', bad))
 
@@ -313,7 +313,7 @@ def test_a_whole_number_must_fit_in_64_bits_as_it_must_in_protobuf(field):
 
 def test_a_timestamp_must_fit_in_64_bits_as_it_must_in_protobuf():
     data = as_data(pre_prepare())
-    data["message"]["request"]["message"]["timestamp"] = 2**63
+    data["message"]["requests"][0]["message"]["timestamp"] = 2**63
     with pytest.raises(ValueError):
         deserialize(json.dumps(data))
 
@@ -340,10 +340,10 @@ def test_a_message_of_another_kind_in_the_place_of_a_prepare_is_refused():
 
 def test_a_message_signed_by_a_liar_with_parts_of_the_wrong_kind_never_gets_through():
     lies = [
-        PrePrepare(sender="b", view="0", sequence_number=1, digest="d", request=REQUEST),
-        PrePrepare(sender="b", view=0, sequence_number=None, digest="d", request=REQUEST),
-        PrePrepare(sender="b", view=0, sequence_number=1, digest="d", request=None),
-        PrePrepare(sender="b", view=0, sequence_number=1, digest="d", request="request"),
+        PrePrepare(sender="b", view="0", sequence_number=1, digest="d", requests=batch(REQUEST)),
+        PrePrepare(sender="b", view=0, sequence_number=None, digest="d", requests=batch(REQUEST)),
+        PrePrepare(sender="b", view=0, sequence_number=1, digest="d", requests=None),
+        PrePrepare(sender="b", view=0, sequence_number=1, digest="d", requests="requests"),
         Prepare(sender="b", view=0, sequence_number=1, digest=5),
         Prepare(sender="b", view=[0], sequence_number=1, digest="d"),
         Checkpoint(sender="b", sequence_number="4", digest="d"),

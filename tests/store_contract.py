@@ -746,3 +746,25 @@ def test_changing_the_result_of_a_request_does_not_change_what_is_kept(new_store
     store.apply(1, {**set_command("x", {"list": [1]}), "request_id": "r1"})
     store.result_of("r1")["value"]["list"].append(2)
     assert store.result_of("r1") == {"ok": True, "value": {"list": [1]}}
+
+
+def test_several_commands_under_one_index_run_in_order_and_each_gets_its_result(new_store):
+    store = new_store()
+    results = store.apply_all(1, [{"op": "set", "key": "x", "value": 1}, {"op": "get", "key": "x"}, {"op": "delete", "key": "x"}, {"op": "get", "key": "x"}])
+    assert [result["value"] for result in results] == [1, 1, 1, None]
+    assert store.last_applied == 1
+
+
+def test_no_commands_still_take_an_index(new_store):
+    store = new_store()
+    assert store.apply_all(1, []) == []
+    assert store.last_applied == 1
+    assert store.apply_all(1, [{"op": "set", "key": "x", "value": 1}]) is None
+    assert store.snapshot() == {}
+
+
+def test_one_of_several_commands_that_was_seen_before_is_not_run_again(new_store):
+    store = new_store()
+    once = {"op": "set", "key": "x", "value": 1, "request_id": "r1"}
+    store.apply_all(1, [once, {"op": "set", "key": "x", "value": 2}, once])
+    assert store.snapshot() == {"x": 2}

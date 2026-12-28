@@ -7,6 +7,7 @@ import pytest
 from graft.pbft.messages import Commit, Prepare
 from graft.signing import digest
 from tests.pbft_cluster import PbftCluster, request
+from tests.pbft_samples import batch
 
 SEEDS = range(30)
 FOUR = ("a", "b", "c", "d")
@@ -17,7 +18,7 @@ REQUESTS = [request(number) for number in range(1, 9)]
 
 def proposed(cluster, requests=REQUESTS):
     for each in requests:
-        cluster.propose(each)
+        cluster.propose(batch(each))
     cluster.run()
     return cluster
 
@@ -95,8 +96,8 @@ def test_a_cluster_with_one_liar_too_many_can_be_split():
         cluster = PbftCluster(FOUR, seed, liars=("a", "d"), liars_lie=False)
         cluster.equivocate(1, {"b": request(1), "c": request(101)})
         for receiver, proposed_request in (("b", request(1)), ("c", request(101))):
-            cluster.send(receiver, cluster.sign(Prepare("d", 0, 1, digest(proposed_request))))
-            cluster.send(receiver, cluster.sign(Commit("d", 0, 1, digest(proposed_request))))
+            cluster.send(receiver, cluster.sign(Prepare("d", 0, 1, digest(batch(proposed_request)))))
+            cluster.send(receiver, cluster.sign(Commit("d", 0, 1, digest(batch(proposed_request)))))
         try:
             cluster.run()
         except AssertionError:

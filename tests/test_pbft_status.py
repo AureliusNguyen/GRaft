@@ -8,6 +8,7 @@ import pytest
 from graft.pbft.messages import Commit, NewView, Prepare, Status, ViewChange
 from graft.pbft.replica import RESEND_LIMIT
 from tests import pbft_samples
+from tests.pbft_samples import batch
 from tests.pbft_server_cluster import PbftServerCluster
 from tests.test_pbft_server import FIRST, SECOND, commit_all, committing, deliver, make_server
 from tests.test_pbft_timers import (
@@ -100,7 +101,7 @@ def test_a_backup_sends_its_prepare_and_commit_to_a_replica_that_has_not_prepare
 
 def test_the_primary_sends_its_pre_prepare_and_commit_to_a_replica_that_has_not_prepared():
     primary = resending("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     assert primary.messages_missing_at(status()) == [pre_prepare(REQUEST, 1)]
     prepare_on(primary, REQUEST, 1)
     assert same_messages(primary.messages_missing_at(status()), [pre_prepare(REQUEST, 1), commit("a")])
@@ -110,7 +111,7 @@ def test_the_primary_sends_its_pre_prepare_and_commit_to_a_replica_that_has_not_
 def test_a_replica_that_prepared_gets_only_the_commit(replica_id):
     target = resending(replica_id)
     if replica_id == "a":
-        target.propose(REQUEST)
+        target.propose(batch(REQUEST))
     commit_on(target, REQUEST, 1)
     assert target.messages_missing_at(status(prepared=(1,))) == [commit(replica_id)]
 
@@ -289,7 +290,7 @@ def test_a_lost_message_costs_one_status_and_its_answer():
     replicas = {replica_id: resending(replica_id) for replica_id in IDS[:4]}
     for replica_id in ("a", "b", "c"):
         if replica_id == "a":
-            replicas["a"].propose(REQUEST)
+            replicas["a"].propose(batch(REQUEST))
         commit_on(replicas[replica_id], REQUEST, 1)
     asked = replicas["d"].status()
     for replica_id in ("a", "b", "c"):
@@ -356,6 +357,6 @@ def test_finished_requests_cost_nothing_more():
 def test_a_replica_that_went_ahead_alone_catches_up_at_the_next_checkpoint(seed):
     cluster = PbftServerCluster("abcd", seed, checkpoint_interval=5, log_size=10)
     cluster.servers["b"].replica.start_view_change()
-    cluster.ask_everyone([{"op": "set", "key": f"k{number % 4}", "value": number} for number in range(16)])
+    cluster.ask("c0", [{"op": "set", "key": f"k{number % 4}", "value": number} for number in range(16)])
     assert cluster.run_until(cluster.all_answered)
     assert cluster.run_until(lambda: cluster.last_applied()["b"] >= 15, limit=cluster.steps + 400)

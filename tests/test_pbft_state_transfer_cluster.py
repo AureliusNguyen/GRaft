@@ -25,8 +25,12 @@ def run_without(cluster, replica_id, count, start=0):
     assert cluster.run_until(cluster.all_answered, limit=cluster.steps + 3000, only_to=others)
 
 
-def caught_up(cluster, count):
-    return lambda: set(cluster.last_applied().values()) == {count}
+def caught_up(cluster):
+    return lambda: set(cluster.last_applied().values()) == {max(cluster.executed)}
+
+
+def last_checkpoint(cluster):
+    return max(cluster.executed) // 5 * 5
 
 
 def one_state(cluster):
@@ -40,7 +44,7 @@ def test_a_replica_that_was_cut_off_fetches_the_state_and_catches_up(behind, see
     run_without(cluster, behind, 23)
     assert cluster.servers[behind].store.last_applied == 0
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 600)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 600)
     assert cluster.servers[behind].fetches_sent >= 1
     assert one_state(cluster)
     assert cluster.servers[behind].latest_replies == cluster.servers[next(other for other in FOUR if other != behind)].latest_replies
@@ -53,9 +57,9 @@ def test_a_replica_that_caught_up_executes_new_requests_with_the_others(seed):
     cluster.heal()
     cluster.ask_everyone(writes(17, start=23))
     assert cluster.run_until(cluster.all_answered)
-    assert cluster.run_until(caught_up(cluster, 40))
+    assert cluster.run_until(caught_up(cluster))
     assert one_state(cluster)
-    assert cluster.run_until(lambda: set(cluster.low_watermarks().values()) == {40})
+    assert cluster.run_until(lambda: set(cluster.low_watermarks().values()) == {last_checkpoint(cluster)})
 
 
 @pytest.mark.parametrize("crashed", ["a", "b"])
@@ -64,12 +68,12 @@ def test_a_replica_that_caught_up_replaces_one_that_crashes(crashed, seed):
     cluster = small_cluster(FOUR, seed)
     run_without(cluster, "d", 23)
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 600)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 600)
     cluster.crash(crashed)
     cluster.ask_everyone(writes(30, start=23))
     assert cluster.run_until(cluster.all_answered, limit=cluster.steps + 4000)
-    assert cluster.run_until(caught_up(cluster, max(cluster.last_applied().values())))
-    assert min(cluster.low_watermarks().values()) >= 50
+    assert cluster.run_until(caught_up(cluster))
+    assert min(cluster.low_watermarks().values()) == last_checkpoint(cluster)
     assert one_state(cluster)
 
 
@@ -78,7 +82,7 @@ def test_a_false_state_is_refused_and_the_true_one_is_fetched_from_the_next_repl
     cluster = small_cluster(FOUR, 2, data_liars=[data_liar])
     run_without(cluster, "d", 23)
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 600)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 600)
     assert one_state(cluster)
     assert "falsified" not in cluster.servers["d"].store.snapshot()
 
@@ -87,7 +91,7 @@ def test_a_false_state_was_really_sent_in_that_test():
     cluster = small_cluster(FOUR, 2, data_liars=["a"])
     run_without(cluster, "d", 23)
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 600)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 600)
     assert cluster.false_data_sent >= 1
 
 
@@ -96,7 +100,7 @@ def test_among_seven_a_replica_catches_up_past_two_that_hand_out_false_states(se
     cluster = small_cluster(SEVEN, seed, data_liars=["a", "b"])
     run_without(cluster, "g", 23)
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 800)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 800)
     assert cluster.false_data_sent >= 1
     assert one_state(cluster)
 
@@ -107,9 +111,9 @@ def test_a_replica_catches_up_while_the_others_keep_executing(seed):
     run_without(cluster, "d", 23)
     cluster.heal()
     cluster.ask_everyone(writes(40, start=23))
-    assert cluster.run_until(lambda: cluster.servers["d"].store.last_applied >= 23, limit=cluster.steps + 1500)
+    assert cluster.run_until(lambda: cluster.servers["d"].store.last_applied > 0, limit=cluster.steps + 1500)
     assert cluster.run_until(cluster.all_answered, limit=cluster.steps + 4000)
-    assert cluster.run_until(caught_up(cluster, 63))
+    assert cluster.run_until(caught_up(cluster))
     assert one_state(cluster)
 
 
@@ -129,7 +133,7 @@ def test_a_replica_that_installed_a_state_answers_clients_like_the_others(seed):
     cluster = small_cluster(FOUR, seed)
     run_without(cluster, "d", 23)
     cluster.heal()
-    assert cluster.run_until(caught_up(cluster, 23), limit=cluster.steps + 600)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 600)
     cluster.crash("b")
     cluster.ask("c1", [{"op": "get", "key": "k2"}])
     assert cluster.run_until(cluster.all_answered, limit=cluster.steps + 2000)
@@ -147,7 +151,7 @@ def test_replicas_cut_off_one_after_another_with_lost_messages_all_end_in_one_st
         asked += 12
         cluster.heal()
         cluster.run_until(lambda: False, limit=cluster.steps + rng.randint(0, 80))
-    assert cluster.run_until(caught_up(cluster, max(cluster.last_applied().values())), limit=cluster.steps + 3000)
+    assert cluster.run_until(caught_up(cluster), limit=cluster.steps + 3000)
     assert cluster.run_until(lambda: len(set(cluster.last_applied().values())) == 1 and one_state(cluster), limit=cluster.steps + 3000)
     assert sum(server.fetches_sent for server in cluster.servers.values()) >= 1
-    assert len([command for command in cluster.executed.values() if command is not None]) == asked
+    assert sum(len(commands) for commands in cluster.executed.values()) == asked

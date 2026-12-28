@@ -80,7 +80,7 @@ def signed(cls):
 
 FIELDS = {
     Request: {"operation": operation, "timestamp": whole_number, "client": text},
-    PrePrepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text, "request": signed(Request)},
+    PrePrepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text, "requests": many(signed(Request))},
     Prepare: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text},
     Commit: {"sender": text, "view": whole_number, "sequence_number": whole_number, "digest": text},
     Checkpoint: {"sender": text, "sequence_number": whole_number, "digest": text},

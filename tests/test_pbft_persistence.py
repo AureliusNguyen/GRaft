@@ -7,19 +7,18 @@ import pytest
 
 from graft.pbft.persistence.base import PbftPersistence, SavedReplica
 from graft.pbft.persistence.sqlite import SQLitePbftPersistence
-from graft.pbft.replica import NULL_REQUEST
-from tests.pbft_samples import NEW_VIEW, OTHER, PROOF, REQUEST, STATE, certificate, commit, pre_prepare, prepare
+from tests.pbft_samples import NEW_VIEW, NOTHING, OTHER, PROOF, REQUEST, STATE, certificate, commit, pre_prepare, prepare
 
 FULL = SavedReplica(
     view=3,
     in_view_change=True,
     stable_checkpoint=PROOF,
     sent_new_view=NEW_VIEW,
-    pre_prepares={5: pre_prepare(REQUEST, 5), 6: pre_prepare(NULL_REQUEST, 6)},
+    pre_prepares={5: pre_prepare(REQUEST, 5), 6: pre_prepare(NOTHING, 6)},
     prepares={5: prepare("b", REQUEST, 5)},
     commits={5: commit("b", REQUEST, 5)},
     prepared_certificates={5: certificate(REQUEST, 5)},
-    committed={5: REQUEST, 6: NULL_REQUEST, 7: OTHER},
+    committed={5: (REQUEST,), 6: NOTHING, 7: (OTHER, REQUEST)},
     checkpoint_state=STATE,
 )
 
@@ -51,7 +50,7 @@ def test_everything_saved_comes_back_after_reopening(path):
 def test_a_later_save_replaces_the_earlier_one(path):
     persistence = SQLitePbftPersistence.create(path)
     persistence.save(FULL)
-    later = SavedReplica(view=4, pre_prepares={6: pre_prepare(REQUEST, 6, view=4)}, committed={7: OTHER})
+    later = SavedReplica(view=4, pre_prepares={6: pre_prepare(REQUEST, 6, view=4)}, committed={7: (OTHER,)})
     persistence.save(later)
     assert persistence.load() == reopened(path) == later
 
@@ -78,7 +77,7 @@ def test_a_reopened_file_goes_on_from_what_it_holds(path):
     first.save(FULL)
     first.close()
     second = SQLitePbftPersistence.open(path)
-    later = SavedReplica(view=3, committed={8: REQUEST})
+    later = SavedReplica(view=3, committed={8: (REQUEST,)})
     second.save(later)
     second.close()
     assert reopened(path) == later
@@ -96,7 +95,7 @@ def test_a_save_writes_only_the_messages_that_are_new(path):
     persistence = SQLitePbftPersistence.create(path)
     persistence.save(FULL)
     before = persistence.conn.total_changes
-    persistence.save(dataclasses.replace(FULL, committed={**FULL.committed, 8: REQUEST}))
+    persistence.save(dataclasses.replace(FULL, committed={**FULL.committed, 8: (REQUEST,)}))
     assert persistence.conn.total_changes == before + 1
 
 
@@ -107,7 +106,7 @@ def test_a_save_that_fails_in_the_middle_leaves_the_earlier_one_and_can_be_repea
     with pytest.raises(TypeError):
         persistence.save(unsaveable)
     assert reopened(path) == FULL
-    good = dataclasses.replace(unsaveable, committed={9: REQUEST})
+    good = dataclasses.replace(unsaveable, committed={9: (REQUEST,)})
     persistence.save(good)
     assert reopened(path) == good
 
@@ -174,3 +173,10 @@ def test_a_persistence_missing_a_required_part_cannot_be_created():
     for incomplete in (PbftPersistence, NoSave, NoLoad):
         with pytest.raises(TypeError):
             incomplete()
+
+
+def test_every_save_is_appended_and_reaches_the_disk(tmp_path):
+    persistence = SQLitePbftPersistence.create(tmp_path / "pbft.db")
+    assert persistence.conn.execute("pragma journal_mode").fetchone() == ("wal",)
+    assert persistence.conn.execute("pragma synchronous").fetchone() == (2,)
+    persistence.close()

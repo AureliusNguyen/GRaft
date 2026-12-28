@@ -1,19 +1,21 @@
 from graft.pbft.messages import Commit, PrePrepare, Prepare, PreparedCertificate, Request, ViewChange, NewView, Checkpoint, Status
 from graft.signing import SignedMessage, Signer, Verifier, digest, public_key_of
 from graft.pbft.persistence.base import SavedReplica
+from graft.serialization import json_bytes
 
 
 LOG_SIZE = 200
 VIEW_CHANGE_TIMEOUT = 50
 RESEND_INTERVAL = 5
 RESEND_LIMIT = 20
-NULL_REQUEST = SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
+WINDOW = 1
+MAX_BATCH_BYTES = 10**6
 
 def stable_number(proof) -> int:
     return proof[0].message.sequence_number if proof else 0
 
 class Replica:
-    def __init__(self, replica_id, private_key, public_keys, client_public_keys, log_size=LOG_SIZE, view_change_timeout=VIEW_CHANGE_TIMEOUT, resend_interval=RESEND_INTERVAL):
+    def __init__(self, replica_id, private_key, public_keys, client_public_keys, log_size=LOG_SIZE, view_change_timeout=VIEW_CHANGE_TIMEOUT, resend_interval=RESEND_INTERVAL, window=WINDOW, max_batch_bytes=MAX_BATCH_BYTES):
         if public_keys.get(replica_id) != public_key_of(private_key):
             raise ValueError("The private key does not belong to this replica")
         
@@ -38,6 +40,8 @@ class Replica:
         self.prepared_certificates = {}
         self.committed = {}
         self.log_size = log_size
+        self.window = window
+        self.max_batch_bytes = max_batch_bytes
         self.answered_progress = {}
         self.answered_lately = set()
         self.low_watermark = 0
@@ -102,20 +106,50 @@ class Replica:
             return []
 
         self.wait_for(signed)
-        request_digest = digest(signed)
-        
-        if any(accepted.message.digest == request_digest for accepted in self.pre_prepares.values()):
-            return []
 
-        return self.propose(signed)
+        return self.propose_waiting()
 
-    def proposes_valid_request(self, pre_prepare) -> bool:
-        request = pre_prepare.request
+    def propose_waiting(self) -> list:
+        messages = []
 
-        if request != NULL_REQUEST and not self.valid_request(request):
-            return False
+        while self.may_propose() and self.sequence_number < self.commit_index + self.window:
+            batch = self.next_batch()
 
-        return digest(request) == pre_prepare.digest
+            if not batch:
+                break
+
+            messages += self.propose(batch)
+
+        return messages
+
+    def next_batch(self) -> tuple:
+        in_progress = self.requests_in_progress()
+        batch = []
+        size = 0
+
+        for client, signed in self.waiting_for.items():
+            if (client, signed.message.timestamp) in in_progress:
+                continue
+
+            size += len(json_bytes(signed.message.operation))
+
+            if batch and size > self.max_batch_bytes:
+                break
+
+            batch.append(signed)
+
+        return tuple(batch)
+
+    def requests_in_progress(self) -> set:
+        return {
+            (signed.message.client, signed.message.timestamp)
+            for number, pre_prepare in self.pre_prepares.items()
+            if number > self.commit_index
+            for signed in pre_prepare.message.requests
+        }
+
+    def proposes_valid_requests(self, pre_prepare) -> bool:
+        return all(self.valid_request(signed) for signed in pre_prepare.requests) and digest(pre_prepare.requests) == pre_prepare.digest
 
     def timer_running(self) -> bool:
         if not self.in_view_change:
@@ -235,15 +269,15 @@ class Replica:
 
         return [messages[self.replica_id]] if self.replica_id in messages else []
 
-    def propose(self, request) -> list:
-        if self.primary != self.replica_id or self.in_view_change:
-            return []
+    def may_propose(self) -> bool:
+        return self.primary == self.replica_id and not self.in_view_change and self.sequence_number < self.high_watermark
 
-        if self.sequence_number >= self.high_watermark:
+    def propose(self, requests) -> list:
+        if not self.may_propose():
             return []
 
         self.sequence_number += 1
-        pre_prepare = self.signer.sign(PrePrepare(self.replica_id, self.view, self.sequence_number, digest(request), request))
+        pre_prepare = self.signer.sign(PrePrepare(self.replica_id, self.view, self.sequence_number, digest(requests), requests))
         self.pre_prepares[self.sequence_number] = pre_prepare
 
         return [pre_prepare] + self.try_to_commit(self.sequence_number)
@@ -260,7 +294,7 @@ class Replica:
         if message.sequence_number in self.pre_prepares:
             return []
 
-        if not self.proposes_valid_request(message):
+        if not self.proposes_valid_requests(message):
             return []
 
         return self.accept_pre_prepare(signed)
@@ -313,11 +347,11 @@ class Replica:
 
         return PreparedCertificate(accepted, tuple(prepares))
 
-    def request_at(self, sequence_number):
+    def requests_at(self, sequence_number) -> tuple:
         if sequence_number in self.committed:
             return self.committed[sequence_number]
 
-        return self.pre_prepares[sequence_number].message.request
+        return self.pre_prepares[sequence_number].message.requests
 
     def try_to_commit(self, sequence_number) -> list:
         messages = []
@@ -334,7 +368,7 @@ class Replica:
             messages.append(commit)
 
         if self.count_matching(self.commits, sequence_number) >= self.quorum:
-            self.committed.setdefault(sequence_number, accepted.request)
+            self.committed.setdefault(sequence_number, accepted.requests)
 
         self.advance_commit_index()
 
@@ -343,9 +377,8 @@ class Replica:
     def advance_commit_index(self):
         while self.committed_local(self.commit_index + 1):
             self.commit_index += 1
-            signed = self.committed.get(self.commit_index)
 
-            if signed is not None:
+            for signed in self.committed.get(self.commit_index, ()):
                 self.remember_timestamp(signed.message)
                 self.stop_waiting_for(signed.message)
 
@@ -369,6 +402,11 @@ class Replica:
             self.timeout = self.view_change_timeout
 
         self.remove_waiting(request.client)
+
+    def is_waiting_for(self, request) -> bool:
+        awaited = self.waiting_for.get(request.client)
+
+        return awaited is not None and awaited.message.timestamp == request.timestamp
 
     def oldest_waiting_client(self):
         return next(iter(self.waiting_for), None)
@@ -430,7 +468,7 @@ class Replica:
         if accepted.sender != self.primary_of(accepted.view):
             return False
 
-        if not self.proposes_valid_request(accepted):
+        if not self.proposes_valid_requests(accepted):
             return False
 
         senders = set()
@@ -497,7 +535,7 @@ class Replica:
 
         return signed is not None and signed.message.view > self.view
 
-    def requests_to_propose_again(self, view_changes) -> list:
+    def batches_to_propose_again(self, view_changes) -> list:
         stable = stable_number(self.latest_checkpoint(view_changes))
         latest = {}
 
@@ -509,7 +547,7 @@ class Replica:
                 if known is None or accepted.view > known.view:
                     latest[accepted.sequence_number] = accepted
 
-        return [(number, latest[number].request if number in latest else NULL_REQUEST) for number in range(stable + 1, max(latest, default=stable) + 1)]
+        return [(number, latest[number].requests if number in latest else ()) for number in range(stable + 1, max(latest, default=stable) + 1)]
 
     def latest_checkpoint(self, view_changes) -> tuple:
         return max((signed.message.checkpoint for signed in view_changes), key=stable_number)
@@ -534,8 +572,8 @@ class Replica:
 
         view_changes = tuple([self.own_view_change()] + others)
         pre_prepares = tuple(
-            self.signer.sign(PrePrepare(self.replica_id, view, number, digest(request), request))
-            for number, request in self.requests_to_propose_again(view_changes)
+            self.signer.sign(PrePrepare(self.replica_id, view, number, digest(requests), requests))
+            for number, requests in self.batches_to_propose_again(view_changes)
         )
 
         self.sent_new_view = self.signer.sign(NewView(self.replica_id, view, view_changes, pre_prepares))
@@ -565,12 +603,12 @@ class Replica:
             if not isinstance(accepted, PrePrepare) or (accepted.sender, accepted.view) != (message.sender, message.view):
                 return False
 
-            if not self.proposes_valid_request(accepted):
+            if not self.proposes_valid_requests(accepted):
                 return False
 
-            proposed.append((accepted.sequence_number, accepted.request))
+            proposed.append((accepted.sequence_number, accepted.requests))
 
-        return proposed == self.requests_to_propose_again(message.view_changes)
+        return proposed == self.batches_to_propose_again(message.view_changes)
 
     def handle_new_view(self, signed) -> list:
         message = signed.message
@@ -609,7 +647,7 @@ class Replica:
         checkpoint = self.signer.sign(Checkpoint(self.replica_id, sequence_number, state_digest))
         self.keep_checkpoint(checkpoint)
 
-        return [checkpoint]
+        return [checkpoint] + self.propose_waiting()
 
     def handle_checkpoint(self, signed) -> list:
         self.keep_checkpoint(signed)
@@ -690,4 +728,4 @@ class Replica:
         if handler is None:
             return []
 
-        return handler(self, signed)
+        return handler(self, signed) + self.propose_waiting()

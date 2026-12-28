@@ -8,14 +8,14 @@ from graft.raft.messages import RequestVote
 from graft.pbft.messages import Commit, PrePrepare, Prepare, Request
 from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, batch, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
 REQUEST = signed_request({"op": "set", "key": "x", "value": 1}, 1, "c1")
 OTHER = signed_request({"op": "set", "key": "x", "value": 2}, 1, "c1")
 THIRD = signed_request({"op": "delete", "key": "y"}, 2, "c2")
-D = digest(REQUEST)
+D = digest(batch(REQUEST))
 
 
 def public_keys(size=4):
@@ -31,15 +31,15 @@ def sign(message):
 
 
 def pre_prepare(request=REQUEST, sequence_number=1, view=0, sender="a"):
-    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request), request=request))
+    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)))
 
 
 def prepare(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def commit(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def forged(message, signer_id):
@@ -61,8 +61,8 @@ def test_a_request_exposes_its_parts():
 
 
 def test_a_pre_prepare_exposes_its_parts():
-    message = PrePrepare(sender="a", view=2, sequence_number=7, digest=D, request=REQUEST)
-    assert (message.sender, message.view, message.sequence_number, message.digest, message.request) == ("a", 2, 7, D, REQUEST)
+    message = PrePrepare(sender="a", view=2, sequence_number=7, digest=D, requests=batch(REQUEST))
+    assert (message.sender, message.view, message.sequence_number, message.digest, message.requests) == ("a", 2, 7, D, (REQUEST,))
 
 
 @pytest.mark.parametrize("kind", [Prepare, Commit])
@@ -75,13 +75,13 @@ def test_messages_compare_by_value_and_a_prepare_is_not_a_commit():
     assert Prepare("b", 0, 1, D) == Prepare("b", 0, 1, D)
     assert Prepare("b", 0, 1, D) != Prepare("c", 0, 1, D)
     assert Prepare("b", 0, 1, D) != Commit("b", 0, 1, D)
-    assert PrePrepare("a", 0, 1, D, REQUEST) == PrePrepare("a", 0, 1, D, REQUEST)
+    assert PrePrepare("a", 0, 1, D, (REQUEST,)) == PrePrepare("a", 0, 1, D, (REQUEST,))
     assert Request({"op": "get"}, 1, "c1") == Request({"op": "get"}, 1, "c1")
     assert Request({"op": "get"}, 1, "c1") != Request({"op": "get"}, 2, "c1")
 
 
 @pytest.mark.parametrize(
-    "message", [REQUEST.message, PrePrepare("a", 0, 1, D, REQUEST), Prepare("b", 0, 1, D), Commit("b", 0, 1, D)]
+    "message", [REQUEST.message, PrePrepare("a", 0, 1, D, (REQUEST,)), Prepare("b", 0, 1, D), Commit("b", 0, 1, D)]
 )
 def test_messages_are_immutable(message):
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -96,7 +96,7 @@ def test_a_digest_is_the_sha256_of_the_signed_request_as_64_hex_characters():
 def test_equal_requests_have_the_same_digest_whatever_the_order_of_keys():
     first = signed_request({"op": "set", "key": "x", "value": {"a": 1, "b": 2}}, 1, "c1")
     second = signed_request({"value": {"b": 2, "a": 1}, "key": "x", "op": "set"}, 1, "c1")
-    assert digest(first) == digest(second)
+    assert digest((first,)) == digest((second,))
 
 
 @pytest.mark.parametrize(
@@ -112,21 +112,21 @@ def test_equal_requests_have_the_same_digest_whatever_the_order_of_keys():
     ],
 )
 def test_requests_that_differ_in_any_part_have_different_digests(other):
-    assert digest(other) != D
+    assert digest((other,)) != D
 
 
-@pytest.mark.parametrize("message", [PrePrepare("a", 0, 1, D, REQUEST), Prepare("a", 0, 1, D), Commit("a", 0, 1, D)])
+@pytest.mark.parametrize("message", [PrePrepare("a", 0, 1, D, (REQUEST,)), Prepare("a", 0, 1, D), Commit("a", 0, 1, D)])
 def test_every_pbft_message_can_be_signed_and_checked(message):
     signed = sign(message)
     assert Verifier(public_keys()).verify(signed) is True
     assert Verifier(public_keys()).verify(SignedMessage(dataclasses.replace(message, sequence_number=2), signed.signature)) is False
     assert Verifier(public_keys()).verify(SignedMessage(dataclasses.replace(message, view=1), signed.signature)) is False
-    assert Verifier(public_keys()).verify(SignedMessage(dataclasses.replace(message, digest=digest(OTHER)), signed.signature)) is False
+    assert Verifier(public_keys()).verify(SignedMessage(dataclasses.replace(message, digest=digest(batch(OTHER))), signed.signature)) is False
 
 
 def test_a_signed_pre_prepare_covers_the_request_inside_it():
     signed = pre_prepare()
-    changed = dataclasses.replace(signed.message, request=OTHER)
+    changed = dataclasses.replace(signed.message, requests=(OTHER,))
     assert Verifier(public_keys()).verify(SignedMessage(changed, signed.signature)) is False
 
 
@@ -183,36 +183,36 @@ def test_a_replica_refuses_to_start_when_it_is_not_one_of_the_replicas():
 
 
 def test_the_primary_multicasts_a_signed_pre_prepare_for_a_request():
-    assert replica("a").propose(REQUEST) == [pre_prepare(REQUEST, sequence_number=1)]
+    assert replica("a").propose(batch(REQUEST)) == [pre_prepare(REQUEST, sequence_number=1)]
 
 
 def test_the_primary_numbers_requests_one_two_three():
     primary = replica("a")
-    sent = [primary.propose(request) for request in (REQUEST, OTHER, THIRD)]
+    sent = [primary.propose(batch(request)) for request in (REQUEST, OTHER, THIRD)]
     assert sent == [[pre_prepare(REQUEST, 1)], [pre_prepare(OTHER, 2)], [pre_prepare(THIRD, 3)]]
 
 
 def test_the_primary_has_not_prepared_its_own_request_on_its_own():
     primary = replica("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     assert primary.prepared(1) is False
     assert primary.commit_index == 0
 
 
 def test_a_backup_does_not_propose():
     backup = replica("b")
-    assert backup.propose(REQUEST) == []
+    assert backup.propose(batch(REQUEST)) == []
     assert backup.prepared(1) is False
     assert backup.handle(pre_prepare(OTHER)) == [prepare("b", OTHER)]
 
 
 def test_a_replica_alone_commits_a_request_at_once():
     alone = replica("a", size=1)
-    alone.propose(REQUEST)
-    alone.propose(OTHER)
+    alone.propose(batch(REQUEST))
+    alone.propose(batch(OTHER))
     assert alone.commit_index == 2
-    assert alone.request_at(1) == REQUEST
-    assert alone.request_at(2) == OTHER
+    assert alone.requests_at(1) == batch(REQUEST)
+    assert alone.requests_at(2) == batch(OTHER)
 
 
 def test_a_backup_answers_a_pre_prepare_with_its_own_signed_prepare():
@@ -251,7 +251,7 @@ def test_a_pre_prepare_from_a_stranger_is_refused():
 
 def test_a_pre_prepare_whose_digest_is_not_the_digest_of_its_request_is_refused():
     backup = replica("b")
-    lie = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(OTHER), request=REQUEST))
+    lie = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(batch(OTHER)), requests=batch(REQUEST)))
     assert backup.handle(lie) == []
     assert backup.handle(pre_prepare()) == [prepare("b")]
 
@@ -259,7 +259,7 @@ def test_a_pre_prepare_whose_digest_is_not_the_digest_of_its_request_is_refused(
 @pytest.mark.parametrize("request_", [None, "set x 1", {"op": "set"}, 7, ("op", 1, "c1")])
 def test_a_pre_prepare_that_does_not_hold_a_request_is_refused_without_an_error(request_):
     backup = replica("b")
-    lie = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=D, request=request_))
+    lie = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=D, requests=batch(request_)))
     assert backup.handle(lie) == []
     assert backup.handle(pre_prepare()) == [prepare("b")]
 
@@ -290,7 +290,7 @@ def test_the_first_pre_prepare_wins_when_the_primary_sends_two():
     backup.handle(pre_prepare(REQUEST))
     backup.handle(pre_prepare(OTHER))
     assert backup.handle(prepare("c", REQUEST)) == [commit("b", REQUEST)]
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 def test_the_same_pre_prepare_twice_is_answered_once():
@@ -303,7 +303,7 @@ def test_the_primary_ignores_a_pre_prepare():
     primary = replica("a")
     assert primary.handle(pre_prepare(sequence_number=4)) == []
     assert primary.handle(pre_prepare(sender="b")) == []
-    assert primary.propose(REQUEST) == [pre_prepare(REQUEST, 1)]
+    assert primary.propose(batch(REQUEST)) == [pre_prepare(REQUEST, 1)]
 
 
 def test_a_backup_is_prepared_after_the_pre_prepare_and_one_more_prepare_and_then_sends_its_commit():
@@ -430,7 +430,7 @@ def test_five_replicas_need_three_prepares_and_four_commits():
 
 def test_the_primary_is_prepared_after_two_backups_prepared():
     primary = replica("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     assert primary.handle(prepare("b")) == []
     assert primary.prepared(1) is False
     assert primary.handle(prepare("c")) == [commit("a")]
@@ -440,7 +440,7 @@ def test_the_primary_is_prepared_after_two_backups_prepared():
 
 def test_the_primary_does_not_count_a_prepare_for_a_request_it_did_not_propose():
     primary = replica("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     primary.handle(prepare("b", OTHER))
     primary.handle(prepare("c", OTHER))
     assert primary.prepared(1) is False
@@ -454,12 +454,12 @@ def test_a_prepared_replica_commits_after_commits_from_a_quorum_counting_its_own
     assert backup.handle(commit("c")) == []
     assert backup.committed_local(1) is True
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 def test_a_commit_from_the_primary_counts():
     primary = replica("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     primary.handle(prepare("b"))
     primary.handle(prepare("c"))
     primary.handle(commit("b"))
@@ -503,7 +503,7 @@ def test_a_commit_for_another_request_does_not_count():
     backup.handle(commit("c", OTHER))
     backup.handle(commit("d", OTHER))
     assert backup.commit_index == 0
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 def test_the_same_commit_many_times_counts_once():
@@ -568,7 +568,7 @@ def test_the_commit_index_waits_for_every_lower_sequence_number():
     assert backup.commit_index == 0
     backup.handle(commit("c", REQUEST, 1))
     assert backup.commit_index == 3
-    assert [backup.request_at(number) for number in (1, 2, 3)] == [REQUEST, OTHER, THIRD]
+    assert [backup.requests_at(number) for number in (1, 2, 3)] == [(REQUEST,), (OTHER,), (THIRD,)]
 
 
 @pytest.mark.parametrize("thing", [None, "commit", 7, b"bytes", Prepare("c", 0, 1, D), {"message": 1}])
@@ -583,18 +583,18 @@ def test_a_signed_raft_message_is_dropped_without_an_error():
 
 def test_four_replicas_commit_a_request_when_every_message_is_delivered():
     replicas = {replica_id: replica(replica_id) for replica_id in ("a", "b", "c", "d")}
-    in_flight = [(receiver, signed) for signed in replicas["a"].propose(REQUEST) for receiver in ("b", "c", "d")]
+    in_flight = [(receiver, signed) for signed in replicas["a"].propose(batch(REQUEST)) for receiver in ("b", "c", "d")]
     while in_flight:
         receiver, signed = in_flight.pop(0)
         for answer in replicas[receiver].handle(signed):
             in_flight.extend((other, answer) for other in replicas if other != receiver)
     assert [each.commit_index for each in replicas.values()] == [1, 1, 1, 1]
-    assert [each.request_at(1) for each in replicas.values()] == [REQUEST] * 4
+    assert [each.requests_at(1) for each in replicas.values()] == [(REQUEST,)] * 4
 
 
 def test_three_honest_replicas_commit_while_the_fourth_says_nothing():
     replicas = {replica_id: replica(replica_id) for replica_id in ("a", "b", "c")}
-    in_flight = [(receiver, signed) for signed in replicas["a"].propose(REQUEST) for receiver in ("b", "c")]
+    in_flight = [(receiver, signed) for signed in replicas["a"].propose(batch(REQUEST)) for receiver in ("b", "c")]
     while in_flight:
         receiver, signed = in_flight.pop(0)
         for answer in replicas[receiver].handle(signed):
@@ -604,7 +604,7 @@ def test_three_honest_replicas_commit_while_the_fourth_says_nothing():
 
 def test_two_honest_replicas_cannot_commit_alone():
     replicas = {replica_id: replica(replica_id) for replica_id in ("a", "b")}
-    in_flight = [("b", signed) for signed in replicas["a"].propose(REQUEST)]
+    in_flight = [("b", signed) for signed in replicas["a"].propose(batch(REQUEST))]
     while in_flight:
         receiver, signed = in_flight.pop(0)
         for answer in replicas[receiver].handle(signed):

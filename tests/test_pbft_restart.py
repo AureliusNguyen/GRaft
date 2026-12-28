@@ -44,7 +44,7 @@ def test_a_backup_that_accepted_a_proposal_refuses_another_one_after_a_restart(d
     server = start(disk)
     deliver(server, [pre_prepare(OTHER, 1)])
     assert sent(server, Prepare) == []
-    assert server.replica.pre_prepares[1].message.request == FIRST
+    assert server.replica.pre_prepares[1].message.requests == (FIRST,)
 
 
 def test_a_primary_does_not_give_out_a_number_again_after_a_restart(disk):
@@ -53,9 +53,10 @@ def test_a_primary_does_not_give_out_a_number_again_after_a_restart(disk):
     server.step()
     assert [message.sequence_number for message in sent(server, PrePrepare)] == [1] * 3
     server = start(disk, "a")
+    server.replica.window = 2
     server.submit(OTHER)
     server.step()
-    assert [(message.sequence_number, message.request) for message in sent(server, PrePrepare)] == [(2, OTHER)] * 3
+    assert [(message.sequence_number, message.requests) for message in sent(server, PrePrepare)] == [(2, (OTHER,))] * 3
 
 
 def test_a_primary_that_restarts_right_after_a_checkpoint_goes_on_above_it(disk):
@@ -91,7 +92,7 @@ def test_a_view_change_after_a_restart_still_proves_what_was_prepared(disk):
     server = start(disk, "c")
     [signed] = server.replica.start_view_change()
     [certificate] = signed.message.prepared
-    assert certificate.pre_prepare.message.request == FIRST
+    assert certificate.pre_prepare.message.requests == (FIRST,)
     assert len(certificate.prepares) >= 2
 
 

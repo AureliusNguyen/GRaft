@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from graft.pbft.replica import NULL_REQUEST
 from tests.pbft_cluster import PbftCluster, request
+from tests.pbft_samples import batch
 
 SEEDS = range(8)
 FOUR = ("a", "b", "c", "d")
@@ -24,8 +24,7 @@ def assert_all_agree(cluster, seed):
     logs = [cluster.committed_requests(replica_id) for replica_id in sorted(cluster.honest)]
     for log in logs:
         assert log == logs[0], f"seed {seed}"
-    real = [each for each in logs[0] if each != NULL_REQUEST]
-    assert len(real) == len({each.message.timestamp for each in real}), f"seed {seed}: a request was committed twice"
+    assert len(logs[0]) == len({each.message.timestamp for each in logs[0]}), f"seed {seed}: a request was committed twice"
     return logs[0]
 
 
@@ -41,10 +40,10 @@ def test_many_more_requests_than_the_log_size_all_commit_in_order(ids, liars):
 def test_without_checkpoints_the_cluster_stops_at_the_high_water_mark():
     cluster = PbftCluster(FOUR, 0, log_size=LOG_SIZE)
     for each in MANY[:LOG_SIZE]:
-        assert cluster.propose(each) is True
-    assert cluster.propose(MANY[LOG_SIZE]) is False
+        assert cluster.propose(batch(each)) is True
+    assert cluster.propose(batch(MANY[LOG_SIZE])) is False
     cluster.run()
-    assert cluster.propose(MANY[LOG_SIZE]) is False
+    assert cluster.propose(batch(MANY[LOG_SIZE])) is False
     assert set(cluster.commit_indexes().values()) == {LOG_SIZE}
 
 
@@ -96,7 +95,7 @@ def test_a_view_change_after_many_checkpoints_goes_on_from_the_latest_one(ids, l
         cluster = cluster_of(ids, seed, liars)
         cluster.propose_all(MANY[:21])
         for each in MANY[21:27]:
-            cluster.propose(each)
+            cluster.propose(batch(each))
         cluster.run(steps=random.Random(seed).randrange(0, 60 * len(ids)))
         decided_before = dict(cluster.decided)
         cluster.crash("a")
@@ -108,7 +107,7 @@ def test_a_view_change_after_many_checkpoints_goes_on_from_the_latest_one(ids, l
         assert log[:21] == MANY[:21], f"seed {seed}"
         assert log[len(log) - len(MORE) :] == MORE, f"seed {seed}"
         for sequence_number, decided in decided_before.items():
-            assert log[sequence_number - 1] == decided, f"seed {seed}"
+            assert all(batches[sequence_number - 1] == decided for batches in (cluster.logs[replica_id] for replica_id in cluster.honest)), f"seed {seed}"
         assert min(cluster.low_watermarks().values()) >= 28, f"seed {seed}"
 
 

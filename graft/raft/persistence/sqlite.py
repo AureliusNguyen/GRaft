@@ -9,8 +9,6 @@ from graft.sqlite_file import SQLiteFile
 class SQLitePersistence(SQLiteFile, Persistence):
     def __init__(self, path):
         super().__init__(path)
-        self.conn.execute("pragma journal_mode = wal")
-        self.conn.execute("pragma synchronous = full")
 
         with self.conn:
             self.conn.execute("create table if not exists state (id integer primary key check (id = 1), current_term integer not null, voted_for text)")

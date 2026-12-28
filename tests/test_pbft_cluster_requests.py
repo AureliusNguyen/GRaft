@@ -2,9 +2,9 @@
 
 import pytest
 
-from graft.pbft.replica import NULL_REQUEST
 from graft.signing import digest
 from tests.pbft_cluster import PbftCluster, request
+from tests.pbft_samples import batch
 
 TIMERS = {"view_change_timeout": 60, "resend_interval": 6}
 FOUR = ("a", "b", "c", "d")
@@ -20,22 +20,9 @@ def cluster_of(ids, seed, liars=(), drop_rate=0.0):
 
 def everyone_committed(cluster):
     def done():
-        decided = {digest(each) for each in cluster.decided.values()}
+        decided = {digest(batch(each)) for each in cluster.decided_requests()}
         indexes = set(cluster.commit_indexes().values())
-        return all(digest(each) in decided for each in REQUESTS) and indexes == {len(cluster.decided)}
-
-    return done
-
-
-def everyone_in_the_common_view_committed(cluster):
-    def done():
-        decided = {digest(each) for each in cluster.decided.values()}
-        indexes, views = cluster.commit_indexes(), cluster.views()
-        behind = {replica_id for replica_id, index in indexes.items() if index < len(cluster.decided)}
-        if len(behind) > (len(views) - 1) // 3 or not all(digest(each) in decided for each in REQUESTS):
-            return False
-        common_view = max(view for replica_id, view in views.items() if replica_id not in behind)
-        return all(views[replica_id] > common_view for replica_id in behind)
+        return all(digest(batch(each)) in decided for each in REQUESTS) and indexes == {len(cluster.decided)}
 
     return done
 
@@ -58,7 +45,7 @@ def test_replayed_and_forged_requests_change_nothing_in_a_healthy_cluster(ids, s
         cluster.pass_time(200)
         assert set(cluster.views().values()) == {0}, f"seed {seed}"
         assert cluster.committed_requests(ids[0]) == log, f"seed {seed}"
-        assert sorted(digest(each) for each in log) == sorted(digest(each) for each in REQUESTS), f"seed {seed}"
+        assert sorted(digest(batch(each)) for each in log) == sorted(digest(batch(each)) for each in REQUESTS), f"seed {seed}"
 
 
 @pytest.mark.parametrize("ids, seeds", SIZES)
@@ -77,10 +64,11 @@ def test_every_request_commits_although_messages_are_lost_and_an_intruder_replay
     for seed in seeds:
         cluster = cluster_of(ids, seed, drop_rate=0.2)
         cluster.submit(REQUESTS)
-        assert cluster.pass_time_until(everyone_in_the_common_view_committed(cluster), LIMIT), f"seed {seed}: {cluster.views()} {cluster.commit_indexes()}"
-        log = max((cluster.committed_requests(replica_id) for replica_id in ids), key=len)
-        assert all(cluster.committed_requests(replica_id) == log[:index] for replica_id, index in cluster.commit_indexes().items())
-        assert {digest(each) for each in log if each != NULL_REQUEST} == {digest(each) for each in REQUESTS}, f"seed {seed}"
+        assert cluster.pass_time_until(lambda: cluster.settled_except_for_replicas_ahead(REQUESTS), LIMIT), f"seed {seed}: {cluster.views()} {cluster.commit_indexes()}"
+        batches = max(cluster.logs.values(), key=len)
+        assert all(log == batches[: len(log)] for log in cluster.logs.values()), f"seed {seed}"
+        log = [each for committed in batches for each in committed]
+        assert {digest(batch(each)) for each in log} == {digest(batch(each)) for each in REQUESTS}, f"seed {seed}"
 
 
 @pytest.mark.parametrize("ids, liars, seeds", [(FOUR, ("a",), range(5)), (FOUR, ("c",), range(3)), (SEVEN, ("a", "b"), range(2))])
@@ -89,4 +77,4 @@ def test_lying_replicas_and_an_intruder_together_cannot_get_a_forged_request_com
         cluster = cluster_of(ids, seed, liars=liars)
         cluster.submit(REQUESTS)
         log = assert_everyone_commits(cluster, seed)
-        assert {digest(each) for each in log if each != NULL_REQUEST} == {digest(each) for each in REQUESTS}, f"seed {seed}"
+        assert {digest(batch(each)) for each in log} == {digest(batch(each)) for each in REQUESTS}, f"seed {seed}"

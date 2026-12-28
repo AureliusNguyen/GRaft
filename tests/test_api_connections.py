@@ -62,8 +62,11 @@ def test_a_refused_body_is_never_read_as_the_next_request(connection, length, st
 
 
 def test_a_body_sent_in_chunks_is_refused_and_never_read_as_the_next_request(connection):
-    chunks = b"GET /kv/smuggled HTTP/1.1\r\nHost: x\r\n\r\n"
-    connection.request("PUT", "/kv/x", body=iter([chunks]), encode_chunked=True, headers={"Transfer-Encoding": "chunked"})
+    smuggled = b"GET /kv/smuggled HTTP/1.1\r\nHost: x\r\n\r\n"
+    connection.putrequest("PUT", "/kv/x")
+    connection.putheader("Transfer-Encoding", "chunked")
+    connection.endheaders()
+    connection.send(b"%x\r\n%s\r\n0\r\n\r\n" % (len(smuggled), smuggled))
     response = connection.getresponse()
     assert response.status == 411 and json.loads(response.read())["ok"] is False
     assert connection.sock is None

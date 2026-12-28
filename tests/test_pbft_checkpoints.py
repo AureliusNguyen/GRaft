@@ -5,9 +5,9 @@ import dataclasses
 import pytest
 
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import NULL_REQUEST, LOG_SIZE, Replica
+from graft.pbft.replica import LOG_SIZE, Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, NOTHING, batch, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
@@ -40,17 +40,17 @@ def primary_of(view, size=4):
 
 
 def pre_prepare(sequence_number, view=0, request=None, sender=None):
-    request = request or numbered(sequence_number)
+    request = numbered(sequence_number) if request is None else request
     sender = sender or primary_of(view)
-    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request), request=request))
+    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)))
 
 
 def prepare(sender, sequence_number, view=0, request=None):
-    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request or numbered(sequence_number))))
+    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(numbered(sequence_number) if request is None else request))))
 
 
 def commit(sender, sequence_number, view=0, request=None):
-    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request or numbered(sequence_number))))
+    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(numbered(sequence_number) if request is None else request))))
 
 
 def checkpoint(sender, sequence_number=4, state=STATE):
@@ -162,9 +162,9 @@ def test_prepares_and_commits_above_the_high_watermark_are_not_kept():
 def test_the_primary_proposes_up_to_the_high_watermark_and_no_further():
     primary = replica("a", log_size=3)
     for sequence_number in (1, 2, 3):
-        assert primary.propose(numbered(sequence_number)) == [pre_prepare(sequence_number)]
-    assert primary.propose(numbered(4)) == []
-    assert primary.propose(numbered(4)) == []
+        assert primary.propose(batch(numbered(sequence_number))) == [pre_prepare(sequence_number)]
+    assert primary.propose(batch(numbered(4))) == []
+    assert primary.propose(batch(numbered(4))) == []
     assert primary.sequence_number == 3
 
 
@@ -320,7 +320,7 @@ def test_what_was_committed_above_a_stable_checkpoint_is_kept():
     for signed in proof(4):
         backup.handle(signed)
     assert backup.commit_index == 6
-    assert [backup.request_at(5), backup.request_at(6)] == [numbered(5), numbered(6)]
+    assert [backup.requests_at(5), backup.requests_at(6)] == [(numbered(5),), (numbered(6),)]
 
 
 def test_a_replica_that_fell_behind_jumps_to_a_stable_checkpoint():
@@ -337,7 +337,7 @@ def test_a_replica_that_jumped_goes_on_from_the_checkpoint():
     for signed in proof(4):
         behind.handle(signed)
     commit_up_to(behind, 6)
-    assert [behind.request_at(5), behind.request_at(6)] == [numbered(5), numbered(6)]
+    assert [behind.requests_at(5), behind.requests_at(6)] == [(numbered(5),), (numbered(6),)]
 
 
 def test_a_replica_that_jumped_commits_at_once_what_it_already_held_above_the_checkpoint():
@@ -355,10 +355,10 @@ def test_a_replica_that_jumped_commits_at_once_what_it_already_held_above_the_ch
 
 def test_a_primary_that_fell_behind_numbers_its_next_request_after_the_checkpoint():
     primary = replica("a")
-    primary.propose(numbered(1))
+    primary.propose(batch(numbered(1)))
     for signed in proof(4, senders=("b", "c", "d")):
         primary.handle(signed)
-    assert primary.propose(numbered(5)) == [pre_prepare(5)]
+    assert primary.propose(batch(numbered(5))) == [pre_prepare(5)]
 
 
 def test_a_later_checkpoint_replaces_an_earlier_stable_one():
@@ -383,7 +383,7 @@ def test_the_next_primary_proposes_again_only_what_lies_above_the_latest_stable_
     primary.handle(view_change("c", certificates=[certificate(3), certificate(6)]))
     announced = the_new_view(primary.handle(view_change("d", certificates=[certificate(7)], stable=proof(4))))
     assert announced.pre_prepares == (
-        pre_prepare(5, 1, NULL_REQUEST),
+        pre_prepare(5, 1, NOTHING),
         pre_prepare(6, 1, numbered(6)),
         pre_prepare(7, 1, numbered(7)),
     )
@@ -396,7 +396,7 @@ def test_the_next_primary_takes_over_a_stable_checkpoint_it_did_not_have():
     assert primary.low_watermark == 4
     assert primary.commit_index == 4
     assert set(primary.stable_checkpoint) == set(proof(4))
-    assert primary.propose(numbered(7)) == [pre_prepare(7, 1)]
+    assert primary.propose(batch(numbered(7))) == [pre_prepare(7, 1)]
 
 
 def test_the_latest_of_several_stable_checkpoints_wins():
@@ -412,7 +412,7 @@ def test_a_next_primary_with_only_a_checkpoint_to_go_on_numbers_after_it():
     primary.handle(view_change("c", stable=proof(4)))
     announced = the_new_view(primary.handle(view_change("d")))
     assert announced.pre_prepares == ()
-    assert primary.propose(numbered(5)) == [pre_prepare(5, 1)]
+    assert primary.propose(batch(numbered(5))) == [pre_prepare(5, 1)]
 
 
 def bad_view_changes():
@@ -465,7 +465,7 @@ def test_a_backup_takes_over_the_stable_checkpoint_a_new_view_proves():
 def test_a_backup_with_a_later_stable_checkpoint_skips_what_a_new_view_proposes_below_it():
     backup = with_stable_checkpoint("d", 4)
     changes = [view_change("a", certificates=[certificate(2), certificate(5)]), view_change("b"), view_change("c")]
-    proposals = [(1, NULL_REQUEST), (2, numbered(2)), (3, NULL_REQUEST), (4, NULL_REQUEST), (5, numbered(5))]
+    proposals = [(1, NOTHING), (2, numbered(2)), (3, NOTHING), (4, NOTHING), (5, numbered(5))]
     assert backup.handle(new_view(changes, proposals)) == [prepare("d", 5, 1)]
     assert backup.view == 1
     assert backup.low_watermark == 4
@@ -487,7 +487,7 @@ def bad_new_views():
     with_checkpoint = [view_change("a"), view_change("b", stable=proof(4)), view_change("c", certificates=[certificate(6)], stable=proof(4))]
     return {
         "it proposes from one again though a checkpoint is stable": new_view(
-            with_checkpoint, [(number, NULL_REQUEST) for number in (1, 2, 3, 4, 5)] + [(6, numbered(6))]
+            with_checkpoint, [(number, NOTHING) for number in (1, 2, 3, 4, 5)] + [(6, numbered(6))]
         ),
         "it leaves the gap above the checkpoint unfilled": new_view(with_checkpoint, [(6, numbered(6))]),
         "it proposes nothing though a request is prepared above the checkpoint": new_view(with_checkpoint, []),
@@ -504,7 +504,7 @@ def test_a_backup_refuses_a_new_view_when(reason):
     assert backup.view == 0
     assert backup.low_watermark == 0
     changes = [view_change("a"), view_change("b", stable=proof(4)), view_change("c", certificates=[certificate(6)], stable=proof(4))]
-    assert backup.handle(new_view(changes, [(5, NULL_REQUEST), (6, numbered(6))])) == [prepare("d", 5, 1, NULL_REQUEST), prepare("d", 6, 1)]
+    assert backup.handle(new_view(changes, [(5, NOTHING), (6, numbered(6))])) == [prepare("d", 5, 1, NOTHING), prepare("d", 6, 1)]
 
 
 def test_checkpoints_go_on_working_in_a_new_view():

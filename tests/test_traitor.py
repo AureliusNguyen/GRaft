@@ -6,13 +6,13 @@ import pytest
 
 from graft.fault_injection.traitor import LIE, LIES
 from graft.pbft.messages import Checkpoint, Commit, PrePrepare, Prepare, Reply
-from graft.pbft.replica import NULL_REQUEST, Replica
+from graft.pbft.replica import Replica
 from graft.raft.node import RaftNode, Settings
 from graft.signing import Verifier, digest
 from graft.store.in_memory import MemoryStore
 from tests.fakes import FakePersistence
 from tests.pbft_fakes import FakePbftPersistence
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, KEYS, PUBLIC_KEYS, checkpoint, commit, pre_prepare, prepare, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, KEYS, NOTHING, PUBLIC_KEYS, batch, checkpoint, commit, pre_prepare, prepare, signed_request
 from tests.test_pbft_server import FIRST, NEVER, FakeTransport, committing, deliver, value_of
 
 FIRST_CLIENT, ANOTHER_CLIENT = sorted(CLIENT_PUBLIC_KEYS)[:2]
@@ -74,10 +74,10 @@ def test_a_primary_with_two_stories_proposes_different_requests_under_one_number
     proposals = sent(server, PrePrepare)
     assert set(proposals) == {"b", "c", "d"}
     assert {signed.message.sequence_number for signed in proposals.values()} == {1}
-    assert {signed.message.digest for signed in proposals.values()} == {digest(FIRST), digest(NULL_REQUEST)}
+    assert {signed.message.digest for signed in proposals.values()} == {digest(batch(FIRST)), digest(())}
     for signed in proposals.values():
         assert Verifier(PUBLIC_KEYS).verify(signed)
-        assert digest(signed.message.request) == signed.message.digest
+        assert digest(signed.message.requests) == signed.message.digest
 
 
 @pytest.mark.parametrize("message", [prepare("a", FIRST, 1), commit("a", FIRST, 1), checkpoint("a", 100)])
@@ -95,7 +95,7 @@ def test_the_two_stories_take_turns_so_no_replica_is_always_told_the_truth():
     server = traitor("stories")
     server.multicast([prepare("a", FIRST, 1), prepare("a", FIRST, 2)])
     server.send_outgoing()
-    truths = [(receiver, signed.message.sequence_number) for receiver, signed in server.transport.sent if signed.message.digest == digest(FIRST)]
+    truths = [(receiver, signed.message.sequence_number) for receiver, signed in server.transport.sent if signed.message.digest == digest(batch(FIRST))]
     assert {receiver for receiver, number in truths if number == 1}.isdisjoint(receiver for receiver, number in truths if number == 2)
 
 
@@ -127,8 +127,8 @@ def test_the_ignored_client_gets_no_proposal_and_others_do(way):
     else:
         deliver(server, [ignored, served])
 
-    proposed = [signed.message.request for receiver, signed in server.transport.sent if receiver == "b" and type(signed.message) is PrePrepare]
-    assert proposed == [served]
+    proposed = [signed.message.requests for receiver, signed in server.transport.sent if receiver == "b" and type(signed.message) is PrePrepare]
+    assert proposed == [(served,)]
 
 
 def test_a_traitor_that_ignores_a_client_still_votes():

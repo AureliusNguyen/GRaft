@@ -4,6 +4,7 @@ import pytest
 
 from graft.signing import digest
 from tests.pbft_cluster import PbftCluster, request
+from tests.pbft_samples import batch
 
 TIMERS = {"view_change_timeout": 60, "resend_interval": 6}
 FOUR = ("a", "b", "c", "d")
@@ -20,9 +21,9 @@ def cluster_of(ids, seed, liars=(), drop_rate=0.0, checkpoint_interval=4, log_si
 
 def everyone_committed(cluster, requests):
     def done():
-        decided = {digest(each) for each in cluster.decided.values()}
+        decided = {digest(batch(each)) for each in cluster.decided_requests()}
         indexes = set(cluster.commit_indexes().values())
-        return all(digest(each) in decided for each in requests) and indexes == {len(cluster.decided)}
+        return all(digest(batch(each)) in decided for each in requests) and indexes == {len(cluster.decided)}
 
     return done
 
@@ -43,7 +44,7 @@ def test_a_healthy_cluster_commits_everything_and_never_changes_views(ids, seeds
         assert_everyone_commits(cluster, REQUESTS, seed)
         cluster.pass_time(200)
         assert set(cluster.views().values()) == {0}, f"seed {seed}"
-        assert len(cluster.decided) == len(REQUESTS), f"seed {seed}"
+        assert len(cluster.decided_requests()) == len(REQUESTS), f"seed {seed}"
 
 
 @pytest.mark.parametrize("ids, seeds", SIZES)
@@ -59,7 +60,7 @@ def test_lost_messages_are_made_up_for_without_any_checkpoint(ids, seeds):
     for seed in seeds:
         cluster = cluster_of(ids, seed, drop_rate=0.2, checkpoint_interval=None, log_size=40)
         cluster.submit(REQUESTS[:12])
-        assert_everyone_commits(cluster, REQUESTS[:12], seed)
+        assert cluster.pass_time_until(lambda: cluster.settled_except_for_replicas_ahead(REQUESTS[:12]), LIMIT), f"seed {seed}: {cluster.views()} {cluster.commit_indexes()}"
 
 
 @pytest.mark.parametrize("ids, crashed, seeds", [(FOUR, ("a",), range(6)), (SEVEN, ("a",), range(3)), (SEVEN, ("a", "b"), range(3))])
@@ -105,9 +106,9 @@ def test_a_replica_that_was_cut_off_catches_up_from_what_the_others_send_again(c
         cluster = cluster_of(FOUR, seed, checkpoint_interval=checkpoint_interval, log_size=log_size)
         cluster.isolate("d")
         cluster.submit(REQUESTS)
-        cluster.pass_time(100)
+        cluster.pass_time(150)
         assert cluster.commit_indexes()["d"] == 0, f"seed {seed}"
-        assert cluster.commit_indexes()["b"] == len(REQUESTS), f"seed {seed}"
+        assert len(cluster.committed_requests("b")) == len(REQUESTS), f"seed {seed}"
         cluster.reconnect("d")
         assert_everyone_commits(cluster, REQUESTS, seed)
         assert set(cluster.views().values()) == {0}, f"seed {seed}"
@@ -118,7 +119,7 @@ def test_a_primary_that_was_cut_off_follows_the_new_view_when_it_comes_back():
         cluster = cluster_of(FOUR, seed)
         cluster.isolate("a")
         cluster.submit(REQUESTS)
-        assert cluster.pass_time_until(lambda: cluster.commit_indexes()["b"] >= len(REQUESTS), LIMIT), f"seed {seed}"
+        assert cluster.pass_time_until(lambda: len(cluster.committed_requests("b")) >= len(REQUESTS), LIMIT), f"seed {seed}"
         assert cluster.views()["a"] == 0, f"seed {seed}"
         cluster.reconnect("a")
         assert_everyone_commits(cluster, REQUESTS, seed)

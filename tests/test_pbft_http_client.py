@@ -66,7 +66,9 @@ def honest_from(first_good):
 
 
 class FakeReplicas:
-    def __init__(self, behaviors, down=()):
+    def __init__(self, behaviors, down=(), keep_open=False):
+        self.keep_open = keep_open
+        self.connections = {replica_id: 0 for replica_id in IDS}
         self.behaviors = dict(zip(IDS, behaviors))
         self.received = {replica_id: [] for replica_id in IDS}
         self.paths = []
@@ -88,6 +90,13 @@ class FakeReplicas:
         fakes = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if fakes.keep_open else "HTTP/1.0"
+            timeout = 5
+
+            def setup(self):
+                fakes.connections[replica_id] += 1
+                super().setup()
+
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
                 fakes.paths.append((self.command, self.path))
@@ -134,8 +143,8 @@ class Counting:
 def replicas():
     running = []
 
-    def start(*behaviors, down=()):
-        fakes = FakeReplicas(behaviors or (honest,) * 4, down)
+    def start(*behaviors, down=(), keep_open=False):
+        fakes = FakeReplicas(behaviors or (honest,) * 4, down, keep_open)
         running.append(fakes)
         return fakes
 
@@ -443,3 +452,43 @@ def test_a_client_that_gave_up_lets_the_next_one_in(replicas, tmp_path):
     with pytest.raises(TimeoutError):
         http_client(fakes, TimestampFile(tmp_path / "timestamp"), timeout_seconds=0.3).invoke(SET_X)
     assert http_client(replicas(), TimestampFile(tmp_path / "timestamp"), timeout_seconds=5.0).invoke(SET_X) == DONE
+
+
+def test_a_client_keeps_its_connections_open_between_requests(replicas):
+    fakes = replicas(keep_open=True)
+    client = http_client(fakes)
+    for _ in range(5):
+        assert client.invoke(SET_X) == DONE
+        time.sleep(0.05)
+    assert fakes.counts() == {"a": 5, "b": 5, "c": 5, "d": 5}
+    assert fakes.connections == {"a": 1, "b": 1, "c": 1, "d": 1}
+
+
+def test_a_client_asks_again_over_another_connection_while_the_first_still_waits(replicas):
+    fakes = replicas(hanging(0.5), hanging(0.5), honest, liar, keep_open=True)
+    assert http_client(fakes).invoke(SET_X) == DONE
+    assert fakes.counts()["a"] > 1
+    assert fakes.connections["a"] == fakes.counts()["a"]
+
+
+def test_a_connection_the_replica_closed_is_replaced_without_losing_the_request(replicas):
+    fakes = replicas(keep_open=True)
+    client = http_client(fakes, retry_seconds=5.0)
+    assert client.invoke(SET_X) == DONE
+    time.sleep(0.05)
+    for idle in client.idle_connections.values():
+        connection = idle.get_nowait()
+        connection.sock.shutdown(socket.SHUT_RDWR)
+        idle.put(connection)
+    began = time.monotonic()
+    assert client.invoke(SET_X) == DONE
+    assert time.monotonic() - began < 2
+
+
+def test_a_connection_with_an_unread_rest_is_not_used_again(replicas, monkeypatch):
+    fakes = replicas(keep_open=True)
+    monkeypatch.setattr("graft.pbft.client.http_client.MAX_REPLY_BYTES", 10)
+    client = http_client(fakes, timeout_seconds=0.3)
+    with pytest.raises(TimeoutError):
+        client.invoke(SET_X)
+    assert all(idle.empty() for idle in client.idle_connections.values())

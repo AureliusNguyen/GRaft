@@ -2,7 +2,6 @@ from concurrent.futures import Future
 from dataclasses import replace
 
 from graft.pbft.messages import Checkpoint, Commit, PrePrepare, Prepare, Reply, Request
-from graft.pbft.replica import NULL_REQUEST
 from graft.pbft.server import PbftServer
 from graft.raft.server import RaftServer
 from graft.signing import digest
@@ -49,10 +48,10 @@ class TwoStoriesPbftServer(PbftServer):
         if (replica.replicas.index(receiver) + message.sequence_number) % 2 == 0:
             return signed
 
-        lie = {"digest": digest(NULL_REQUEST)}
+        lie = {"digest": digest(())}
 
         if isinstance(message, PrePrepare):
-            lie["request"] = NULL_REQUEST
+            lie["requests"] = ()
 
         return replica.signer.sign(replace(message, **lie))
 

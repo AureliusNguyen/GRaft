@@ -5,9 +5,9 @@ import dataclasses
 import pytest
 
 from graft.pbft.messages import Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import NULL_REQUEST, Replica
+from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, NOTHING, batch, signed_request
 
 IDS = ("a", "b", "c", "d", "e", "f", "g")
 KEYS = {replica_id: generate_private_key() for replica_id in IDS + ("z",)}
@@ -38,15 +38,15 @@ def primary_of(view, size=4):
 
 def pre_prepare(request=REQUEST, sequence_number=1, view=0, sender=None):
     sender = sender or primary_of(view)
-    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request), request=request))
+    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)))
 
 
 def prepare(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def commit(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def certificate(request=REQUEST, sequence_number=1, view=0, senders=None):
@@ -103,10 +103,6 @@ def assert_is_a_certificate_for(found, request, sequence_number, view=0):
     assert primary_of(view) not in senders
     for signed in found.prepares:
         assert signed == prepare(signed.message.sender, request, sequence_number, view)
-
-
-def test_the_null_request_does_nothing_and_belongs_to_nobody():
-    assert NULL_REQUEST == SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
 
 
 def test_a_view_change_and_a_new_view_expose_their_parts():
@@ -207,7 +203,7 @@ def test_a_view_change_carries_its_certificates_in_the_order_of_their_sequence_n
 
 def test_the_primary_also_keeps_a_certificate_for_what_it_prepared():
     primary = replica("a")
-    primary.propose(REQUEST)
+    primary.propose(batch(REQUEST))
     primary.handle(prepare("b"))
     primary.handle(prepare("c"))
     message = primary.start_view_change()[0].message
@@ -243,7 +239,7 @@ def test_a_replica_changing_views_does_not_propose():
     waiting = replica("b")
     waiting.start_view_change()
     assert waiting.primary == "b"
-    assert waiting.propose(REQUEST) == []
+    assert waiting.propose(batch(REQUEST)) == []
 
 
 def test_what_was_prepared_in_the_old_view_is_not_prepared_in_the_new_one():
@@ -258,10 +254,10 @@ def test_what_was_committed_stays_committed_through_a_view_change():
     backup.start_view_change()
     assert backup.commit_index == 1
     assert backup.committed_local(1) is True
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
     backup.start_view_change()
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 def test_the_next_primary_announces_the_new_view_once_a_quorum_wants_it_counting_itself():
@@ -382,7 +378,7 @@ def test_a_view_change_that_is_not_honestly_signed_does_not_count():
 
 def bad_certificates():
     good = certificate()
-    lying_pre_prepare = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(OTHER), request=REQUEST))
+    lying_pre_prepare = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(batch(OTHER)), requests=batch(REQUEST)))
     return {
         "one prepare too few": [PreparedCertificate(good.pre_prepare, (prepare("b"),))],
         "no prepares": [PreparedCertificate(good.pre_prepare, ())],
@@ -446,10 +442,10 @@ def test_the_next_primary_fills_a_gap_with_the_null_request():
     primary.handle(view_change("c", 1, [certificate(REQUEST, 3)]))
     announced = the_new_view(primary.handle(view_change("d", 1, [certificate(OTHER, 5)])))
     assert announced.pre_prepares == (
-        pre_prepare(NULL_REQUEST, 1, view=1),
-        pre_prepare(NULL_REQUEST, 2, view=1),
+        pre_prepare(NOTHING, 1, view=1),
+        pre_prepare(NOTHING, 2, view=1),
         pre_prepare(REQUEST, 3, view=1),
-        pre_prepare(NULL_REQUEST, 4, view=1),
+        pre_prepare(NOTHING, 4, view=1),
         pre_prepare(OTHER, 5, view=1),
     )
 
@@ -469,14 +465,14 @@ def test_the_next_primary_goes_on_numbering_after_what_it_proposed_again():
     primary = replica("b")
     primary.handle(view_change("c", 1, [certificate(REQUEST, 2)]))
     primary.handle(view_change("d"))
-    assert primary.propose(THIRD) == [pre_prepare(THIRD, 3, view=1)]
+    assert primary.propose(batch(THIRD)) == [pre_prepare(THIRD, 3, view=1)]
 
 
 def test_a_next_primary_with_nothing_to_propose_again_starts_numbering_at_one():
     primary = replica("b")
     primary.handle(view_change("c"))
     primary.handle(view_change("d"))
-    assert primary.propose(THIRD) == [pre_prepare(THIRD, 1, view=1)]
+    assert primary.propose(batch(THIRD)) == [pre_prepare(THIRD, 1, view=1)]
 
 
 def test_the_next_primary_takes_prepares_for_what_it_proposed_again():
@@ -506,9 +502,9 @@ def test_a_backup_that_was_waiting_for_the_new_view_enters_it():
 def test_a_backup_prepares_every_request_the_new_view_proposes_again():
     backup = replica("d")
     changes = three_view_changes(certificates=[certificate(REQUEST, 1), certificate(OTHER, 3)])
-    proposals = [(1, REQUEST), (2, NULL_REQUEST), (3, OTHER)]
+    proposals = [(1, REQUEST), (2, NOTHING), (3, OTHER)]
     sent = backup.handle(new_view(changes, proposals))
-    assert sent == [prepare("d", REQUEST, 1, view=1), prepare("d", NULL_REQUEST, 2, view=1), prepare("d", OTHER, 3, view=1)]
+    assert sent == [prepare("d", REQUEST, 1, view=1), prepare("d", NOTHING, 2, view=1), prepare("d", OTHER, 3, view=1)]
 
 
 def test_prepares_and_commits_for_the_awaited_view_that_came_before_its_announcement_count():
@@ -520,7 +516,7 @@ def test_prepares_and_commits_for_the_awaited_view_that_came_before_its_announce
     sent = backup.handle(new_view(three_view_changes(certificates=[certificate()]), [(1, REQUEST)]))
     assert sent == [prepare("d", view=1), commit("d", view=1)]
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 def test_a_backup_can_jump_over_a_view_it_never_saw():
@@ -533,10 +529,10 @@ def test_a_backup_can_jump_over_a_view_it_never_saw():
 
 def test_the_old_primary_follows_the_new_view_too():
     old = replica("a")
-    old.propose(REQUEST)
+    old.propose(batch(REQUEST))
     assert old.handle(new_view(three_view_changes())) == []
     assert old.view == 1
-    assert old.propose(OTHER) == []
+    assert old.propose(batch(OTHER)) == []
     assert old.handle(pre_prepare(OTHER, 1, view=1)) == [prepare("a", OTHER, 1, view=1)]
 
 
@@ -547,7 +543,7 @@ def bad_new_views():
     gap = three_view_changes(certificates=[certificate(REQUEST, 2)])
     wrong_view_pre_prepare = sign(NewView("b", 1, tuple(with_proof), (pre_prepare(REQUEST, 1, view=2, sender="b"),)))
     wrong_signer_pre_prepare = sign(NewView("b", 1, tuple(with_proof), (pre_prepare(REQUEST, 1, view=1, sender="c"),)))
-    lying_digest = sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(OTHER), request=REQUEST))
+    lying_digest = sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(batch(OTHER)), requests=batch(REQUEST)))
     return {
         "it comes from a replica that is not the primary of that view": new_view(plain, sender="c"),
         "it comes from the old primary": new_view(plain, sender="a"),
@@ -563,14 +559,14 @@ def bad_new_views():
         ),
         "it leaves out a prepared request": new_view(with_proof, []),
         "it proposes another request under a prepared sequence number": new_view(with_proof, [(1, OTHER)]),
-        "it puts the null request under a prepared sequence number": new_view(with_proof, [(1, NULL_REQUEST)]),
-        "it moves a prepared request to another sequence number": new_view(with_proof, [(1, NULL_REQUEST), (2, REQUEST)]),
+        "it puts the null request under a prepared sequence number": new_view(with_proof, [(1, NOTHING)]),
+        "it moves a prepared request to another sequence number": new_view(with_proof, [(1, NOTHING), (2, REQUEST)]),
         "it proposes a request nobody prepared": new_view(plain, [(1, REQUEST)]),
         "it adds a request after the prepared ones": new_view(with_proof, [(1, REQUEST), (2, OTHER)]),
         "it proposes the same request twice": new_view(with_proof, [(1, REQUEST), (1, REQUEST)]),
         "it leaves a gap unfilled": new_view(gap, [(2, REQUEST)]),
         "it fills a gap with something other than the null request": new_view(gap, [(1, OTHER), (2, REQUEST)]),
-        "it proposes in the wrong order": new_view(gap, [(2, REQUEST), (1, NULL_REQUEST)]),
+        "it proposes in the wrong order": new_view(gap, [(2, REQUEST), (1, NOTHING)]),
         "its pre-prepare is for another view": wrong_view_pre_prepare,
         "its pre-prepare is signed by another replica": wrong_signer_pre_prepare,
         "its pre-prepare is forged": sign(NewView("b", 1, tuple(with_proof), (forged(pre_prepare(REQUEST, 1, view=1).message, "c"),))),
@@ -662,13 +658,13 @@ def test_a_request_committed_before_the_view_change_is_prepared_again_and_not_co
     backup.handle(commit("b", view=1))
     backup.handle(commit("c", view=1))
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
     backup.handle(pre_prepare(OTHER, 2, view=1))
     backup.handle(prepare("c", OTHER, 2, view=1))
     backup.handle(commit("b", OTHER, 2, view=1))
     backup.handle(commit("c", OTHER, 2, view=1))
     assert backup.commit_index == 2
-    assert [backup.request_at(1), backup.request_at(2)] == [REQUEST, OTHER]
+    assert [backup.requests_at(1), backup.requests_at(2)] == [(REQUEST,), (OTHER,)]
 
 
 def test_a_certificate_from_the_new_view_replaces_the_one_from_the_old_view():
@@ -684,14 +680,14 @@ def test_a_certificate_from_the_new_view_replaces_the_one_from_the_old_view():
 
 def test_a_replica_alone_changes_views_on_its_own():
     alone = replica("a", size=1)
-    alone.propose(REQUEST)
+    alone.propose(batch(REQUEST))
     sent = alone.start_view_change()
     assert alone.view == 1
     assert alone.in_view_change is False
     assert the_new_view(sent).pre_prepares == (pre_prepare(REQUEST, 1, view=1, sender="a"),)
-    alone.propose(OTHER)
+    alone.propose(batch(OTHER))
     assert alone.commit_index == 2
-    assert [alone.request_at(1), alone.request_at(2)] == [REQUEST, OTHER]
+    assert [alone.requests_at(1), alone.requests_at(2)] == [(REQUEST,), (OTHER,)]
 
 
 def test_four_replicas_keep_a_prepared_request_when_the_primary_goes_silent():
@@ -709,4 +705,4 @@ def test_four_replicas_keep_a_prepared_request_when_the_primary_goes_silent():
             in_flight.extend((other, answer) for other in replicas if other != receiver)
     assert [each.view for each in replicas.values()] == [1, 1, 1]
     assert [each.commit_index for each in replicas.values()] == [1, 1, 1]
-    assert [each.request_at(1) for each in replicas.values()] == [REQUEST] * 3
+    assert [each.requests_at(1) for each in replicas.values()] == [(REQUEST,)] * 3

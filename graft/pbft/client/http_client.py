@@ -18,7 +18,8 @@ class HttpClient:
         self.timestamps = timestamps
         self.retry_seconds = retry_seconds
         self.timeout_seconds = timeout_seconds
-        
+        self.idle_connections = {address: queue.SimpleQueue() for address in self.addresses.values()}
+
     def invoke(self, operation):
         with self.timestamps.locked():
             return self.invoke_alone(operation)
@@ -44,16 +45,35 @@ class HttpClient:
 
     def send(self, address, body, replies):
         try:
-            connection = http.client.HTTPConnection(*address, timeout=self.timeout_seconds)
-            connection.request("POST", REQUEST_PATH, body=body)
-            response = connection.getresponse()
-            payload = response.read(MAX_REPLY_BYTES + 1)
-            connection.close()
+            payload = self.ask(address, body)
 
-            if response.status == 200 and len(payload) <= MAX_REPLY_BYTES:
+            if payload is not None:
                 replies.put(deserialize(payload.decode()))
         except (OSError, http.client.HTTPException, ValueError, RecursionError):
             pass
+
+    def ask(self, address, body) -> bytes | None:
+        try:
+            return self.ask_over(self.idle_connections[address].get_nowait(), address, body)
+        except (queue.Empty, OSError, http.client.HTTPException):
+            return self.ask_over(http.client.HTTPConnection(*address, timeout=self.timeout_seconds), address, body)
+
+    def ask_over(self, connection, address, body) -> bytes | None:
+        try:
+            connection.request("POST", REQUEST_PATH, body=body)
+            response = connection.getresponse()
+            payload = response.read(MAX_REPLY_BYTES + 1)
+        except (OSError, http.client.HTTPException):
+            connection.close()
+            raise
+
+        if len(payload) > MAX_REPLY_BYTES:
+            connection.close()
+            return None
+
+        self.idle_connections[address].put(connection)
+
+        return payload if response.status == 200 else None
 
     def wait_for_result(self, replies, until):
         while (remaining := until - time.monotonic()) > 0:

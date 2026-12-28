@@ -5,9 +5,9 @@ import random
 from dataclasses import replace
 
 from graft.pbft.messages import Checkpoint, Commit, NewView, PreparedCertificate, PrePrepare, Prepare, Request, Status, ViewChange
-from graft.pbft.replica import LOG_SIZE, NULL_REQUEST, Replica
+from graft.pbft.replica import LOG_SIZE, Replica
 from graft.signing import SignedMessage, Signer, Verifier, digest, generate_private_key, public_key_of
-from tests.pbft_samples import CLIENT_PUBLIC_KEYS, signed_request
+from tests.pbft_samples import CLIENT_PUBLIC_KEYS, NOTHING, batch, signed_request
 
 DUPLICATE_RATE = 0.1
 DELIVERY_RATE = 0.5
@@ -86,7 +86,7 @@ class PbftCluster:
 
     def propose(self, proposed):
         primary = self.primary
-        sent = self.honest[primary].propose(proposed)
+        sent = self.honest[primary].propose(batch(proposed))
         self.multicast(primary, sent)
         self.observe()
         return bool(sent)
@@ -94,7 +94,7 @@ class PbftCluster:
     def propose_all(self, requests):
         waiting = list(requests)
         while waiting:
-            while waiting and self.propose(waiting[0]):
+            while waiting and self.propose(batch(waiting[0])):
                 waiting.pop(0)
             before = self.steps
             self.run()
@@ -118,15 +118,15 @@ class PbftCluster:
     def equivocate(self, sequence_number, request_for, view=0):
         liar = self.primary_of(view)
         for receiver, proposed in request_for.items():
-            proposed_digest = digest(proposed)
+            proposed_digest = digest(batch(proposed))
             self.requests_seen.setdefault(sequence_number, {})[proposed_digest] = proposed
-            self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, proposed_digest, proposed)))
+            self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, proposed_digest, batch(proposed))))
             self.send(receiver, self.sign(Prepare(liar, view, sequence_number, proposed_digest)))
             self.send(receiver, self.sign(Commit(liar, view, sequence_number, proposed_digest)))
 
     def lie_about_a_request(self, liar, view, sequence_number):
         seen = self.requests_seen.get(sequence_number, {})
-        choices = sorted(seen) + [digest(request(-sequence_number))]
+        choices = sorted(seen) + [digest(batch(request(-sequence_number)))]
         for receiver in self.honest:
             for kind in (Prepare, Commit):
                 if self.rng.random() < 0.8:
@@ -135,25 +135,25 @@ class PbftCluster:
                 self.send(receiver, self.forge(kind(victim, view, sequence_number, self.rng.choice(choices)), liar))
             if liar == self.primary_of(view) and seen:
                 again = seen[self.rng.choice(sorted(seen))]
-                self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(again), again)))
+                self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(batch(again)), batch(again))))
                 self.propose_a_forged_request(liar, receiver, view, sequence_number)
 
     def propose_a_forged_request(self, liar, receiver, view, sequence_number):
         forged = forged_request(self.rng.randrange(1_000, 2_000))
-        self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(forged), forged)))
+        self.send(receiver, self.sign(PrePrepare(liar, view, sequence_number, digest(batch(forged)), batch(forged))))
         for kind in (Prepare, Commit):
-            self.send(receiver, self.sign(kind(liar, view, sequence_number, digest(forged))))
+            self.send(receiver, self.sign(kind(liar, view, sequence_number, digest(batch(forged)))))
 
     def lie_about_a_view_change(self, liar, view):
         made_up = request(-view)
         old_primary = self.primary_of(view - 1)
-        fake_pre_prepare = self.forge(PrePrepare(old_primary, view - 1, 1, digest(made_up), made_up), liar)
+        fake_pre_prepare = self.forge(PrePrepare(old_primary, view - 1, 1, digest(batch(made_up)), batch(made_up)), liar)
         if old_primary in self.liars:
             fake_pre_prepare = self.sign(fake_pre_prepare.message)
         fake_prepares = tuple(
-            self.forge(Prepare(victim, view - 1, 1, digest(made_up)), liar) for victim in self.ids if victim != old_primary
+            self.forge(Prepare(victim, view - 1, 1, digest(batch(made_up))), liar) for victim in self.ids if victim != old_primary
         )
-        own_prepare = self.sign(Prepare(liar, view - 1, 1, digest(made_up)))
+        own_prepare = self.sign(Prepare(liar, view - 1, 1, digest(batch(made_up))))
         fakes = [
             PreparedCertificate(fake_pre_prepare, fake_prepares),
             PreparedCertificate(fake_pre_prepare, (own_prepare,)),
@@ -173,8 +173,8 @@ class PbftCluster:
     def announce_false_views(self, liar, view, made_up):
         seen = tuple(signed for _, signed in sorted(self.view_changes_seen.get(view, {}).items()))
         own = self.sign(ViewChange(liar, view, ()))
-        wrong = self.sign(PrePrepare(liar, view, 1, digest(made_up), made_up))
-        null = self.sign(PrePrepare(liar, view, 1, digest(NULL_REQUEST), NULL_REQUEST))
+        wrong = self.sign(PrePrepare(liar, view, 1, digest(batch(made_up)), batch(made_up)))
+        null = self.sign(PrePrepare(liar, view, 1, digest(NOTHING), NOTHING))
         for receiver in self.honest:
             for view_changes in ((own,), seen, seen + (own,)):
                 for pre_prepares in ((wrong,), (null,), ()):
@@ -251,7 +251,7 @@ class PbftCluster:
     def deliver(self, receiver, signed):
         message = signed.message
         if isinstance(message, PrePrepare):
-            self.requests_seen.setdefault(message.sequence_number, {})[message.digest] = message.request
+            self.requests_seen.setdefault(message.sequence_number, {})[message.digest] = message.requests
         if isinstance(message, ViewChange) and message.sender in self.honest:
             self.view_changes_seen.setdefault(message.view, {})[message.sender] = signed
         self.multicast(receiver, self.honest[receiver].handle(signed))
@@ -268,8 +268,8 @@ class PbftCluster:
         self.outstanding += list(requests)
 
     def ask_again(self):
-        done = {digest(each) for each in self.decided.values()}
-        self.outstanding = [each for each in self.outstanding if digest(each) not in done]
+        done = {digest(batch(each)) for each in self.decided_requests()}
+        self.outstanding = [each for each in self.outstanding if digest(batch(each)) not in done]
         oldest = {}
         for each in self.outstanding:
             oldest.setdefault(each.message.client, each)
@@ -301,7 +301,7 @@ class PbftCluster:
     def intrude(self):
         heard = [forged_request(self.rng.randrange(1_000, 2_000))]
         if self.decided:
-            heard.append(self.decided[self.rng.choice(sorted(self.decided))])
+            heard += self.decided[self.rng.choice(sorted(self.decided))]
         for replica_id in sorted(self.honest):
             if replica_id not in self.isolated:
                 for each in heard:
@@ -319,11 +319,11 @@ class PbftCluster:
                 number = len(log) + 1
                 assert replica.committed_local(number), f"{replica_id} skipped {number}"
                 if number > replica.low_watermark:
-                    committed = replica.request_at(number)
+                    committed = replica.requests_at(number)
                 else:
                     assert number in self.decided, f"{replica_id} jumped over {number}, which no honest replica committed"
                     committed = self.decided[number]
-                assert committed == NULL_REQUEST or self.clients.verify(committed), f"{replica_id} committed a request no client signed at {number}"
+                assert all(self.clients.verify(each) for each in committed), f"{replica_id} committed a request no client signed at {number}"
                 decided = self.decided.setdefault(number, committed)
                 assert committed == decided, f"two requests committed at {number}: {replica_id} has {committed}, decided was {decided}"
                 log.append(committed)
@@ -353,7 +353,7 @@ class PbftCluster:
             prepared = {}
             for replica_id, replica in self.honest.items():
                 if replica.prepared(number):
-                    prepared.setdefault(replica.view, {})[replica_id] = replica.request_at(number)
+                    prepared.setdefault(replica.view, {})[replica_id] = replica.requests_at(number)
             for view, requests in prepared.items():
                 different = [each for each in requests.values() if each != next(iter(requests.values()))]
                 assert not different, f"two requests prepared at {number} in view {view}: {requests}"
@@ -366,7 +366,19 @@ class PbftCluster:
         return {replica_id: replica.commit_index for replica_id, replica in self.honest.items()}
 
     def committed_requests(self, replica_id):
-        return list(self.logs[replica_id])
+        return [each for committed in self.logs[replica_id] for each in committed]
+
+    def decided_requests(self):
+        return [each for committed in self.decided.values() for each in committed]
+
+    def settled_except_for_replicas_ahead(self, requests):
+        decided = {digest(batch(each)) for each in self.decided_requests()}
+        indexes, views = self.commit_indexes(), self.views()
+        behind = {replica_id for replica_id, index in indexes.items() if index < len(self.decided)}
+        if len(behind) > (len(views) - 1) // 3 or not all(digest(batch(each)) in decided for each in requests):
+            return False
+        common_view = max(view for replica_id, view in views.items() if replica_id not in behind)
+        return all(views[replica_id] > common_view for replica_id in behind)
 
     def low_watermarks(self):
         return {replica_id: replica.low_watermark for replica_id, replica in self.honest.items()}

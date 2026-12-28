@@ -6,13 +6,13 @@ import pytest
 
 from graft.raft.messages import RequestVote
 from graft.pbft.messages import Checkpoint, PrePrepare, Prepare, Reply, Request, ViewChange
-from graft.pbft.replica import LOG_SIZE, NULL_REQUEST, Replica
+from graft.pbft.replica import LOG_SIZE, Replica
 from graft.pbft.server import CHECKPOINT_INTERVAL, MAX_REQUESTS_PER_STEP, PbftServer
 from graft.signing import SignedMessage, Signer, Verifier, generate_private_key, public_key_of
 from graft.store.in_memory import MemoryStore
 from graft.transport.base import Transport
 from tests.pbft_fakes import FakePbftPersistence
-from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, PUBLIC_KEYS, checkpoint, commit, pre_prepare, prepare, signed_request
+from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, NOTHING, PUBLIC_KEYS, checkpoint, commit, pre_prepare, prepare, signed_request
 
 NEVER = 10_000
 FIRST = signed_request({"op": "set", "key": "x", "value": 1}, 5, "c1")
@@ -129,7 +129,7 @@ def test_many_requests_that_commit_in_one_step_are_all_executed_in_that_step():
 
 def test_the_null_request_takes_its_place_in_the_store_and_changes_nothing():
     server = make_server()
-    commit_all(server, [FIRST, NULL_REQUEST, ELSEWHERE])
+    commit_all(server, [FIRST, NOTHING, ELSEWHERE])
     assert server.store.last_applied == 3
     assert server.store.snapshot() == {"x": 1, "y": 7}
     assert set(server.latest_replies) == {"c1", "c2"}
@@ -220,12 +220,16 @@ def test_the_primary_proposes_a_submitted_request():
     future = server.submit(FIRST)
     server.step()
     assert sorted(kinds_sent(server)) == [("b", PrePrepare), ("c", PrePrepare), ("d", PrePrepare)]
-    assert server.transport.sent[0][1].message.request == FIRST
+    assert server.transport.sent[0][1].message.requests == (FIRST,)
     assert not future.done()
 
 
-def test_a_backup_relays_a_submitted_request_to_the_primary_only_and_waits_for_it():
+def test_a_backup_waits_for_a_request_and_relays_it_to_the_primary_only_when_the_client_asks_again():
     server = make_server("c")
+    server.submit(FIRST)
+    server.step()
+    assert server.transport.sent == []
+    assert server.replica.waiting_for == {"c1": FIRST}
     future = server.submit(FIRST)
     server.step()
     assert server.transport.sent == [("a", FIRST)]
@@ -236,6 +240,7 @@ def test_a_backup_relays_a_submitted_request_to_the_primary_only_and_waits_for_i
 def test_a_backup_relays_to_the_primary_of_the_view_it_is_in():
     server = make_server("c")
     server.replica.start_view_change()
+    server.submit(FIRST)
     server.submit(FIRST)
     server.step()
     assert ("b", FIRST) in server.transport.sent
@@ -412,9 +417,8 @@ def test_a_server_takes_a_bounded_number_of_submitted_requests_each_step():
     server = make_server("c")
     futures = [server.submit(signed_request({"op": "get", "key": "x"}, timestamp, "c1")) for timestamp in range(1, MAX_REQUESTS_PER_STEP + 51)]
     server.step()
-    assert len(server.transport.take_sent()) == MAX_REQUESTS_PER_STEP
+    assert len(server.pending) == MAX_REQUESTS_PER_STEP
     server.step()
-    assert len(server.transport.take_sent()) == 50
     assert len(server.pending) == len(futures)
 
 
@@ -450,7 +454,7 @@ def digest_after(requests, replica_id="b", interval=None):
 
 
 def test_two_replicas_with_the_same_history_take_the_same_checkpoint():
-    history = [FIRST, ELSEWHERE, NULL_REQUEST, SECOND, FIRST, NONSENSE]
+    history = [FIRST, ELSEWHERE, NOTHING, SECOND, FIRST, NONSENSE]
     assert digest_after(history, "b") == digest_after(history, "c") == digest_after(history, "d")
     assert len(digest_after(history)) == 64
 
@@ -461,8 +465,8 @@ def test_two_replicas_with_the_same_history_take_the_same_checkpoint():
         [SECOND, ELSEWHERE],
         [FIRST, NONSENSE],
         [FIRST, BY_ANOTHER],
-        [FIRST, NULL_REQUEST],
-        [FIRST, ELSEWHERE, NULL_REQUEST],
+        [FIRST, NOTHING],
+        [FIRST, ELSEWHERE, NOTHING],
     ],
 )
 def test_replicas_with_different_histories_take_different_checkpoints(other):
@@ -506,3 +510,50 @@ def test_a_server_that_fell_behind_a_stable_checkpoint_executes_nothing_more_and
     assert server.store.last_applied == 1
     assert value_of(server) == 1
     assert not future.done()
+
+
+def count_saves(server):
+    saves = []
+    server.persistence.on_save = lambda: saves.append(1)
+    return saves
+
+
+def test_a_server_that_only_heard_something_saves_nothing():
+    server = make_server("b")
+    deliver(server, [pre_prepare(FIRST, 1)])
+    saves = count_saves(server)
+    deliver(server, [prepare("c", SECOND, 2)])
+    server.step(time_passed=False)
+    assert saves == []
+
+
+def test_a_batch_costs_a_backup_three_saves_for_its_prepare_its_commit_and_the_result():
+    server = make_server("b")
+    saves = count_saves(server)
+    for message in committing(FIRST, 1):
+        deliver(server, [message])
+    assert server.store.last_applied == 1
+    assert len(saves) == 3
+    assert server.persistence.saved.committed == {1: (FIRST,)}
+
+
+def test_a_checkpoint_that_became_stable_is_saved_at_once_though_nothing_is_said():
+    server = make_server("b", checkpoint_interval=1)
+    commit_all(server, [FIRST])
+    state = server.state_digest()
+    deliver(server, [checkpoint("a", 1, state)])
+    saves = count_saves(server)
+    server.transport.take_sent()
+    deliver(server, [checkpoint("c", 1, state)])
+    assert server.transport.sent == []
+    assert server.replica.low_watermark == 1
+    assert len(saves) == 1
+    assert len(server.persistence.saved.stable_checkpoint) == 3
+
+
+def test_a_backup_does_not_relay_a_new_request_of_a_client_whose_earlier_one_still_waits():
+    server = make_server("c")
+    server.submit(FIRST)
+    server.submit(SECOND)
+    server.step()
+    assert server.transport.sent == []

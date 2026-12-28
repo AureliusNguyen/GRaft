@@ -1,7 +1,7 @@
 """Keys of clients, signed requests, and signed PBFT messages of every kind, shared by the PBFT tests."""
 
 from graft.pbft.messages import Checkpoint, Commit, Data, Fetch, NewView, PreparedCertificate, PrePrepare, Prepare, Reply, Request, Status, ViewChange
-from graft.pbft.replica import NULL_REQUEST, Replica
+from graft.pbft.replica import Replica
 from graft.signing import Signer, digest, generate_private_key, public_key_of
 
 IDS = ("a", "b", "c", "d")
@@ -10,6 +10,13 @@ PUBLIC_KEYS = {replica_id: public_key_of(key) for replica_id, key in KEYS.items(
 CLIENT_IDS = ("c0", "c1", "c2", "c3")
 CLIENT_KEYS = {client: generate_private_key() for client in CLIENT_IDS}
 CLIENT_PUBLIC_KEYS = {client: public_key_of(key) for client, key in CLIENT_KEYS.items()}
+
+
+NOTHING = ()
+
+
+def batch(request):
+    return request if isinstance(request, tuple) else (request,)
 
 
 def signed_request(operation, timestamp=1, client="c1"):
@@ -29,15 +36,15 @@ def replica(replica_id):
 
 
 def pre_prepare(request=REQUEST, sequence_number=1, view=0):
-    return sign(PrePrepare(sender=IDS[view % 4], view=view, sequence_number=sequence_number, digest=digest(request), request=request))
+    return sign(PrePrepare(sender=IDS[view % 4], view=view, sequence_number=sequence_number, digest=digest(batch(request)), requests=batch(request)))
 
 
 def prepare(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Prepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def commit(sender, request=REQUEST, sequence_number=1, view=0):
-    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(request)))
+    return sign(Commit(sender=sender, view=view, sequence_number=sequence_number, digest=digest(batch(request))))
 
 
 def checkpoint(sender, sequence_number=4, state="state after four"):
@@ -60,12 +67,12 @@ NEW_VIEW = sign(
         sender="b",
         view=1,
         view_changes=VIEW_CHANGES,
-        pre_prepares=(pre_prepare(REQUEST, 5, view=1), pre_prepare(NULL_REQUEST, 6, view=1), pre_prepare(OTHER, 7, view=1)),
+        pre_prepares=(pre_prepare(REQUEST, 5, view=1), pre_prepare(NOTHING, 6, view=1), pre_prepare(OTHER, 7, view=1)),
     )
 )
 SAMPLES = {
     "pre_prepare": pre_prepare(),
-    "pre_prepare_of_the_null_request": pre_prepare(NULL_REQUEST, 3),
+    "pre_prepare_of_the_null_request": pre_prepare(NOTHING, 3),
     "prepare": prepare("c"),
     "commit": commit("d", OTHER, 2**40, view=2**33),
     "checkpoint": checkpoint("b"),

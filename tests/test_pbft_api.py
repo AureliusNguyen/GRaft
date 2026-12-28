@@ -92,6 +92,7 @@ class Running:
         return response.status, text
 
     def post(self, replica_id, signed):
+        self.servers[replica_id].submit(signed).cancel()
         return self.request(replica_id, "POST", "/request", serialize(signed))
 
     def last_applied(self):
@@ -311,5 +312,5 @@ def test_requests_of_several_clients_at_once_are_all_answered(cluster):
         thread.join()
     assert {client_id: status for client_id, (status, _) in answers.items()} == {"c0": 200, "c1": 200, "c2": 200, "c3": 200}
     assert {client_id: deserialize(text).message.client for client_id, (_, text) in answers.items()} == {client_id: client_id for client_id in answers}
-    cluster.wait_until(lambda: set(cluster.last_applied().values()) == {4})
+    cluster.wait_until(lambda: all(len(server.store.snapshot()) == 4 for server in cluster.servers.values()))
     assert cluster.servers["b"].store.snapshot() == {"c0": "c0", "c1": "c1", "c2": "c2", "c3": "c3"}

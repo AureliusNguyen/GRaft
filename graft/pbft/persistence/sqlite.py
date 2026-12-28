@@ -11,14 +11,16 @@ DECODERS = {
     "prepares": signed(Prepare),
     "commits": signed(Commit),
     "prepared_certificates": record(PreparedCertificate),
-    "committed": signed(Request),
+    "committed": many(signed(Request)),
 }
 decode_checkpoint = many(signed(Checkpoint))
 decode_new_view = signed(NewView)
 
 
 def encode(message) -> str:
-    return json.dumps(asdict(message), default=bytes.hex)
+    parts = [asdict(part) for part in message] if isinstance(message, tuple) else asdict(message)
+
+    return json.dumps(parts, default=bytes.hex)
 
 
 class SQLitePbftPersistence(SQLiteFile, PbftPersistence):
@@ -78,7 +80,7 @@ class SQLitePbftPersistence(SQLiteFile, PbftPersistence):
         if (saved.view, saved.in_view_change) == (before.view, before.in_view_change) and saved.stable_checkpoint is before.stable_checkpoint and saved.sent_new_view is before.sent_new_view:
             return
 
-        stable_checkpoint = json.dumps([asdict(checkpoint) for checkpoint in saved.stable_checkpoint], default=bytes.hex)
+        stable_checkpoint = encode(saved.stable_checkpoint)
         sent_new_view = None if saved.sent_new_view is None else encode(saved.sent_new_view)
         self.conn.execute("update replica set view = ?, in_view_change = ?, stable_checkpoint = ?, sent_new_view = ?", (saved.view, saved.in_view_change, stable_checkpoint, sent_new_view))
 

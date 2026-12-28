@@ -93,7 +93,7 @@ def draw_steady():
         5.4,
         "From total stall to steady",
         "Writes finished each second by a 4-node PBFT cluster with 16 clients writing non-stop",
-        "Before: nodes kept resending every message since the last checkpoint. After: they send only what another node is missing.",
+        "Before: nodes resent every message since the last checkpoint. Now: they send what is missing, and agree on many writes at once.",
     )
     axes = add_plot(figure, 1.0, 4.2, right=0.83)
     seconds = [second + 0.5 for second in range(len(after))]
@@ -103,7 +103,7 @@ def draw_steady():
     axes.fill_between(seconds, after, color=COLORS["pbft"], alpha=0.1, linewidth=0)
 
     for values, color, name, number, lift in (
-        (after, COLORS["pbft"], "After the fix", f"{sum(after) / len(after):.0f} writes/s on average", 5),
+        (after, COLORS["pbft"], "Now", f"{sum(after) / len(after):.0f} writes/s on average", 5),
         (before, FADED, "Before", f"nothing after {stalled_after} seconds", 22),
     ):
         axes.plot(seconds, values, color=color, linewidth=3, solid_capstyle="round", solid_joinstyle="round", clip_on=False)

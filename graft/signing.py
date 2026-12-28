@@ -1,5 +1,6 @@
 import hashlib
 import os
+from collections import OrderedDict
 
 from dataclasses import asdict, dataclass
 
@@ -12,6 +13,8 @@ from graft.pbft.messages import Commit, PrePrepare, Prepare, ViewChange, NewView
 from graft.serialization import json_bytes
 
 MESSAGE_TYPES = (RequestVote, RequestVoteResponse, AppendEntries, AppendEntriesResponse, InstallSnapshot, PreVote, PreVoteResponse, PrePrepare, Prepare, Commit, ViewChange, NewView, Checkpoint, Request, Reply, Fetch, Data, Status)
+
+MAX_REMEMBERED = 20_000
 
 @dataclass(frozen=True)
 class SignedMessage:
@@ -60,8 +63,8 @@ def bytes_to_sign(message) -> bytes:
 def signer_of(message) -> str:
     return message.client if isinstance(message, Request) else message.sender
 
-def digest(request) -> str:
-    return hashlib.sha256(json_bytes(asdict(request))).hexdigest()
+def digest(requests) -> str:
+    return hashlib.sha256(json_bytes([asdict(request) for request in requests])).hexdigest()
 
 class Signer:
     def __init__(self, node_id, private_key):
@@ -80,6 +83,7 @@ class Signer:
 class Verifier:
     def __init__(self, public_keys):
         self.public_keys = {node_id: public_key_from_bytes(key) for node_id, key in public_keys.items()}
+        self.remembered = OrderedDict()
 
     def verify(self, signed) -> bool:
         if not isinstance(signed, SignedMessage) or type(signed.message) not in MESSAGE_TYPES:
@@ -90,9 +94,23 @@ class Verifier:
         if key is None or not isinstance(signed.signature, bytes):
             return False
 
+        data = bytes_to_sign(signed.message)
+        seen = (signer_of(signed.message), signed.signature, hashlib.sha256(data).digest())
+
+        if seen in self.remembered:
+            return True
+
         try:
-            key.verify(signed.signature, bytes_to_sign(signed.message))
+            key.verify(signed.signature, data)
         except InvalidSignature:
             return False
 
+        self.remember(seen)
+
         return True
+
+    def remember(self, seen):
+        self.remembered[seen] = None
+
+        if len(self.remembered) > MAX_REMEMBERED:
+            self.remembered.popitem(last=False)

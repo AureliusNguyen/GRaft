@@ -6,12 +6,12 @@ from graft.store.base import Store
 
 
 class OnlyApplies(Store):
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         return None
 
 
 class NoSnapshot(Store):
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         return None
 
     @property
@@ -35,7 +35,7 @@ class NoApply(Store):
 
 
 class NoLastApplied(Store):
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         return None
 
     def snapshot(self):
@@ -46,7 +46,7 @@ class NoLastApplied(Store):
 
 
 class NoQuery(Store):
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         return None
 
     @property
@@ -61,9 +61,9 @@ class Complete(Store):
     def __init__(self):
         self.applied = []
 
-    def apply(self, index, command):
-        self.applied.append((index, command))
-        return "done"
+    def apply_all(self, index, commands):
+        self.applied.append((index, commands))
+        return ["done"]
 
     @property
     def last_applied(self):

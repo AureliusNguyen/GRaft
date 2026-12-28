@@ -6,7 +6,6 @@ import threading
 from concurrent.futures import Future
 
 from graft.pbft.messages import Reply, Request, Data, Fetch, Status
-from graft.pbft.replica import NULL_REQUEST
 from graft.signing import SignedMessage
 from graft.serialization import json_bytes
 
@@ -39,6 +38,7 @@ class PbftServer:
         self.checkpoint_states = {}
         self.outgoing = []
         self.restore(persistence.load())
+        self.saved_progress = self.progress()
         
     def restore(self, saved):
         self.replica.restore(saved)
@@ -76,13 +76,20 @@ class PbftServer:
 
         self.execute_committed()
         self.fetch_missing_state(time_passed)
-        self.save()
+
+        if self.outgoing or self.progress() != self.saved_progress:
+            self.save()
+
         self.send_outgoing()
         self.answer_clients()
 
     def save(self):
+        self.saved_progress = self.progress()
         checkpoint_state = self.checkpoint_states.get(self.replica.low_watermark)
         self.persistence.save(self.replica.state_to_save(checkpoint_state))
+
+    def progress(self) -> tuple:
+        return self.replica.low_watermark, self.replica.commit_index
 
     def multicast(self, messages):
         for signed in messages:
@@ -115,9 +122,12 @@ class PbftServer:
             self.pending.append((signed.message, future))
 
             if not self.is_old(signed.message):
+                asked_again = self.replica.is_waiting_for(signed.message)
                 self.multicast(self.replica.handle_request(signed))
-                self.relay(signed)
                 self.execute_committed()
+
+                if asked_again:
+                    self.relay(signed)
 
     def handle(self, signed):
         message = signed.message if isinstance(signed, SignedMessage) else None
@@ -143,7 +153,7 @@ class PbftServer:
 
         while replica.low_watermark <= self.store.last_applied < replica.commit_index:
             sequence_number = self.store.last_applied + 1
-            self.execute(sequence_number, replica.request_at(sequence_number))
+            self.execute(sequence_number, replica.requests_at(sequence_number))
 
             if sequence_number % self.checkpoint_interval == 0:
                 state = self.current_state()
@@ -152,15 +162,23 @@ class PbftServer:
                 
         self.forget_old_states()
 
-    def execute(self, sequence_number, signed):
-        request = signed.message
+    def execute(self, sequence_number, batch):
+        requests = self.new_requests(batch)
+        results = self.store.apply_all(sequence_number, [request.operation for request in requests])
 
-        if signed == NULL_REQUEST or self.is_old(request):
-            self.store.apply(sequence_number, None)
-            return
+        for request, result in zip(requests, results):
+            self.latest_replies[request.client] = (request.timestamp, result)
 
-        result = self.store.apply(sequence_number, request.operation)
-        self.latest_replies[request.client] = (request.timestamp, result)
+    def new_requests(self, batch) -> list:
+        latest = {}
+        requests = []
+
+        for request in (signed.message for signed in batch):
+            if not self.is_old(request) and request.timestamp > latest.get(request.client, request.timestamp - 1):
+                latest[request.client] = request.timestamp
+                requests.append(request)
+
+        return requests
 
     def current_state(self) -> dict:
         return {"store": self.store.take_snapshot(), "latest_replies": copy.deepcopy(self.latest_replies)}

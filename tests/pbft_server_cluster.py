@@ -23,10 +23,10 @@ class WatchedStore(MemoryStore):
         super().__init__()
         self.executed = executed
 
-    def apply(self, index, command):
-        agreed = self.executed.setdefault(index, command)
-        assert agreed == command, f"sequence number {index} was executed as {agreed} on one replica and as {command} on another"
-        return super().apply(index, command)
+    def apply_all(self, index, commands):
+        agreed = self.executed.setdefault(index, commands)
+        assert agreed == commands, f"sequence number {index} was executed as {agreed} on one replica and as {commands} on another"
+        return super().apply_all(index, commands)
 
 
 class LyingStore(MemoryStore):
@@ -219,7 +219,7 @@ class PbftServerCluster:
                 self.digest_seen[replica_id] = applied
                 digest = self.digests.setdefault(applied, server.state_digest())
                 assert server.state_digest() == digest, f"{replica_id} has another state after {applied} than an honest replica before it"
-        operations = [repr(command) for command in self.executed.values() if command is not None]
+        operations = [repr(command) for commands in self.executed.values() for command in commands]
         assert len(operations) == len(set(operations)), f"an operation was executed twice: {self.executed}"
 
     def run_until(self, done, limit=3000, only_to=None):

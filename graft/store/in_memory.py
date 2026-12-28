@@ -15,7 +15,7 @@ class MemoryStore(Store):
     def snapshot(self):
         return copy.deepcopy(self.data)
     
-    def apply(self, index, command):
+    def apply_all(self, index, commands):
         if index <= self.applied_index:
             return None
         
@@ -24,10 +24,10 @@ class MemoryStore(Store):
         
         else:
             self.applied_index = index
-            result = self.answer(index, command)
+            results = [self.answer(index, command) for command in commands]
             self.forget_old_requests(index)
             
-            return result
+            return results
         
     def answer(self, index, command):
         if not isinstance(command, dict) or "request_id" not in command:

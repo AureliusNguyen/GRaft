@@ -5,6 +5,8 @@ from pathlib import Path
 class SQLiteFile:
     def __init__(self, path):
         self.conn = sqlite3.connect(str(path))
+        self.conn.execute("pragma journal_mode = wal")
+        self.conn.execute("pragma synchronous = full")
 
     @classmethod
     def create(cls, path):

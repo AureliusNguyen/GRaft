@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from graft.pbft.replica import NULL_REQUEST
 from tests.pbft_cluster import PbftCluster, request
+from tests.pbft_samples import batch
 
 SEEDS = range(25)
 FOUR = ("a", "b", "c", "d")
@@ -20,14 +20,13 @@ def assert_honest_replicas_agree(cluster, seed, ending_with=AFTER):
     for replica_id, log in logs.items():
         assert log == first, f"seed {seed}, replica {replica_id}"
     assert first[len(first) - len(ending_with) :] == ending_with, f"seed {seed}"
-    real = [each for each in first if each != NULL_REQUEST]
-    assert len(real) == len({each.message.timestamp for each in real}), f"seed {seed}: a request was committed twice"
+    assert len(first) == len({each.message.timestamp for each in first}), f"seed {seed}: a request was committed twice"
     return first
 
 
 def propose_all(cluster, requests):
     for each in requests:
-        cluster.propose(each)
+        cluster.propose(batch(each))
 
 
 def test_a_view_change_on_a_quiet_cluster_keeps_everything_and_the_next_primary_goes_on():
@@ -59,15 +58,15 @@ def test_the_cluster_survives_a_primary_that_crashes_in_the_middle_of_its_work(i
         cluster.run()
         log = assert_honest_replicas_agree(cluster, seed)
         for sequence_number, decided in decided_before.items():
-            assert log[sequence_number - 1] == decided, f"seed {seed}"
-        assert {each.message.timestamp for each in log if each != NULL_REQUEST} <= {each.message.timestamp for each in BEFORE + AFTER}, f"seed {seed}"
+            assert all(batches[sequence_number - 1] == decided for batches in (cluster.logs[replica_id] for replica_id in cluster.honest)), f"seed {seed}"
+        assert {each.message.timestamp for each in log} <= {each.message.timestamp for each in BEFORE + AFTER}, f"seed {seed}"
 
 
 def test_a_request_committed_by_one_replica_before_the_crash_is_committed_by_all_after_it():
     kept = 0
     for seed in range(60):
         cluster = PbftCluster(FOUR, seed)
-        cluster.propose(BEFORE[0])
+        cluster.propose(batch(BEFORE[0]))
         while cluster.in_flight and not cluster.decided:
             cluster.run(steps=1)
         if not cluster.decided or min(cluster.commit_indexes().values()) == 1:
@@ -177,7 +176,7 @@ def test_a_lying_next_primary_cannot_take_over_and_the_view_after_it_works(ids, 
         cluster.run()
         log = assert_honest_replicas_agree(cluster, seed)
         for sequence_number, decided in decided_before.items():
-            assert log[sequence_number - 1] == decided, f"seed {seed}"
+            assert all(batches[sequence_number - 1] == decided for batches in (cluster.logs[replica_id] for replica_id in cluster.honest)), f"seed {seed}"
 
 
 def test_too_few_honest_replicas_cannot_change_the_view():

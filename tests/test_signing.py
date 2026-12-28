@@ -4,6 +4,7 @@ import dataclasses
 
 import pytest
 
+from graft import signing
 from graft.raft.log import LogEntry
 from graft.raft.messages import (
     AppendEntries,
@@ -248,3 +249,42 @@ def test_a_private_key_file_that_does_not_hold_32_bytes_is_refused(tmp_path, con
 def test_a_missing_private_key_file_is_reported_as_missing(tmp_path):
     with pytest.raises(FileNotFoundError):
         load_private_key(tmp_path / "private_key")
+
+
+class Broken:
+    def verify(self, signature, data):
+        raise ZeroDivisionError
+
+
+def test_a_signature_checked_before_is_not_worked_out_again():
+    checker = verifier()
+    signed = signer().sign(VOTE)
+    assert checker.verify(signed)
+    checker.public_keys["a"] = Broken()
+    assert checker.verify(signed)
+
+
+@pytest.mark.parametrize("change", ["message", "signature", "signer"])
+def test_a_remembered_signature_vouches_for_nothing_else(change):
+    checker = verifier()
+    signed = signer().sign(VOTE)
+    assert checker.verify(signed)
+    changed = {
+        "message": SignedMessage(dataclasses.replace(VOTE, term=5), signed.signature),
+        "signature": SignedMessage(VOTE, signer().sign(dataclasses.replace(VOTE, term=5)).signature),
+        "signer": SignedMessage(dataclasses.replace(VOTE, sender="b"), signed.signature),
+    }[change]
+    assert checker.verify(changed) is False
+    assert checker.verify(changed) is False
+
+
+def test_only_a_bounded_number_of_signatures_is_remembered_and_the_oldest_go_first(monkeypatch):
+    monkeypatch.setattr(signing, "MAX_REMEMBERED", 3)
+    checker = verifier()
+    votes = [signer().sign(dataclasses.replace(VOTE, term=term)) for term in range(5)]
+    assert all(checker.verify(vote) for vote in votes)
+    assert len(checker.remembered) == 3
+    checker.public_keys["a"] = Broken()
+    assert all(checker.verify(vote) for vote in votes[2:])
+    with pytest.raises(ZeroDivisionError):
+        checker.verify(votes[0])

@@ -118,7 +118,7 @@ message PrePrepare {
     int64 view = 2;
     int64 sequence_number = 3;
     string digest = 4;
-    SignedRequest request = 5;
+    repeated SignedRequest requests = 5;
 }
 
 message Prepare {

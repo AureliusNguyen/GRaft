@@ -3,8 +3,13 @@ from abc import ABC, abstractmethod
 DEDUP_WINDOW = 10_000
 
 class Store(ABC):
-    @abstractmethod
     def apply(self, index, command):
+        results = self.apply_all(index, [command])
+
+        return None if results is None else results[0]
+
+    @abstractmethod
+    def apply_all(self, index, commands) -> list | None:
         ...
         
     @property

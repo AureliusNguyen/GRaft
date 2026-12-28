@@ -5,9 +5,9 @@ import dataclasses
 import pytest
 
 from graft.pbft.messages import NewView, PreparedCertificate, PrePrepare, Prepare, Request, ViewChange
-from graft.pbft.replica import NULL_REQUEST, Replica
+from graft.pbft.replica import Replica
 from graft.signing import SignedMessage, Signer, Verifier, bytes_to_sign, digest, generate_private_key, public_key_of, signer_of
-from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, PUBLIC_KEYS, commit, pre_prepare, prepare, sign, signed_request
+from tests.pbft_samples import CLIENT_KEYS, CLIENT_PUBLIC_KEYS, IDS, KEYS, NOTHING, PUBLIC_KEYS, batch, commit, pre_prepare, prepare, sign, signed_request
 
 NEVER = 10_000
 FIRST = signed_request({"op": "set", "key": "x", "value": 1}, 5, "c1")
@@ -46,10 +46,10 @@ def not_requests():
         "a request signed by a replica in the name of a client": SignedMessage(
             request, Signer("b", KEYS["b"]).sign(dataclasses.replace(request, client="b")).signature
         ),
-        "a prepare signed by a client": Signer("c1", CLIENT_KEYS["c1"]).sign(Prepare("c1", 0, 1, digest(FIRST))),
+        "a prepare signed by a client": Signer("c1", CLIENT_KEYS["c1"]).sign(Prepare("c1", 0, 1, digest(batch(FIRST)))),
         "a prepare signed by a replica": prepare("b", FIRST),
-        "the null request": NULL_REQUEST,
-        "the null request with a signature": SignedMessage(NULL_REQUEST.message, FIRST.signature),
+        "a request of nobody": SignedMessage(Request(operation=None, timestamp=0, client=""), b""),
+        "a request of nobody with a signature": SignedMessage(Request(operation=None, timestamp=0, client=""), FIRST.signature),
         "nothing": None,
         "text": "request",
     }
@@ -57,11 +57,11 @@ def not_requests():
 
 def proposal(request, sequence_number=1, view=0):
     sender = IDS[view % 4]
-    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest_of(request), request=request))
+    return sign(PrePrepare(sender=sender, view=view, sequence_number=sequence_number, digest=digest_of(request), requests=batch(request)))
 
 
 def digest_of(request):
-    return digest(request) if dataclasses.is_dataclass(request) else "0" * 64
+    return digest(batch(request)) if dataclasses.is_dataclass(request) or request == NOTHING else "0" * 64
 
 
 def commit_on(backup, request, sequence_number=1):
@@ -104,7 +104,7 @@ def test_a_client_signs_its_request_and_the_keys_of_the_clients_check_it():
 
 def test_the_one_who_signs_a_request_is_its_client_and_the_one_who_signs_anything_else_is_its_sender():
     assert signer_of(FIRST.message) == "c1"
-    assert signer_of(Prepare("b", 0, 1, digest(FIRST))) == "b"
+    assert signer_of(Prepare("b", 0, 1, digest(batch(FIRST)))) == "b"
 
 
 def test_a_client_cannot_sign_a_request_in_the_name_of_another_client():
@@ -124,7 +124,7 @@ def test_the_bytes_a_client_signs_cover_every_part_of_the_request():
     assert bytes_to_sign(request) == bytes_to_sign(Request({"value": 1, "key": "x", "op": "set"}, 5, "c1"))
 
 
-@pytest.mark.parametrize("name", [name for name, value in not_requests().items() if isinstance(value, SignedMessage) and value != NULL_REQUEST])
+@pytest.mark.parametrize("name", [name for name, value in not_requests().items() if isinstance(value, SignedMessage)])
 def test_the_keys_of_the_clients_refuse_a_request_that_its_client_did_not_sign(name):
     found = not_requests()[name]
     assert Verifier(CLIENT_PUBLIC_KEYS).verify(found) is False or not isinstance(found.message, Request)
@@ -135,13 +135,9 @@ def test_the_keys_of_the_replicas_do_not_accept_the_request_of_a_client():
 
 
 def test_the_digest_of_a_request_covers_its_signature():
-    assert digest(FIRST) == digest(signed_request({"op": "set", "key": "x", "value": 1}, 5, "c1"))
-    assert digest(FIRST) != digest(SignedMessage(FIRST.message, SECOND.signature))
-    assert digest(FIRST) != digest(SECOND)
-
-
-def test_the_null_request_is_signed_by_nobody():
-    assert NULL_REQUEST == SignedMessage(Request(operation=None, timestamp=0, client=""), b"")
+    assert digest(batch(FIRST)) == digest(batch(signed_request({"op": "set", "key": "x", "value": 1}, 5, "c1")))
+    assert digest(batch(FIRST)) != digest(batch(SignedMessage(FIRST.message, SECOND.signature)))
+    assert digest(batch(FIRST)) != digest(batch(SECOND))
 
 
 def test_a_replica_needs_the_keys_of_the_clients():
@@ -167,8 +163,8 @@ def test_the_primary_proposes_the_signed_request_of_a_known_client():
     primary = replica("a")
     sent = primary.handle_request(FIRST)
     assert sent == [pre_prepare(FIRST, 1)]
-    assert sent[0].message.request == FIRST
-    assert sent[0].message.digest == digest(FIRST)
+    assert sent[0].message.requests == (FIRST,)
+    assert sent[0].message.digest == digest(batch(FIRST))
 
 
 @pytest.mark.parametrize("name", list(not_requests()))
@@ -233,10 +229,10 @@ def test_an_earlier_request_handed_over_again_does_not_take_the_place_of_a_later
     assert ticks_until_a_view_change(backup) == 4
 
 
-def test_the_primary_still_proposes_an_earlier_request_that_never_committed():
+def test_the_primary_skips_an_earlier_request_of_a_client_that_already_sent_a_later_one():
     primary = replica("a")
     assert primary.handle_request(SECOND) == [pre_prepare(SECOND, 1)]
-    assert primary.handle_request(EARLIER) == [pre_prepare(EARLIER, 2)]
+    assert primary.handle_request(EARLIER) == []
 
 
 def test_another_request_with_the_same_timestamp_takes_the_place_of_the_awaited_one():
@@ -383,11 +379,11 @@ def test_a_request_with_a_negative_timestamp_is_new_for_a_client_never_seen_befo
     assert primary.handle_request(old) == [pre_prepare(old, 1)]
 
 
-def test_the_null_request_commits_and_changes_nothing_for_any_client():
+def test_an_empty_batch_commits_and_changes_nothing_for_any_client():
     backup = replica("c")
     backup.handle_request(FIRST)
     pass_ticks(backup, 6)
-    commit_on(backup, NULL_REQUEST, 1)
+    commit_on(backup, NOTHING, 1)
     assert backup.commit_index == 1
     assert len(backup.waiting_for) == 1
     assert ticks_until_a_view_change(backup) == 4
@@ -398,12 +394,12 @@ def test_a_backup_accepts_a_pre_prepare_that_carries_the_signed_request_of_a_kno
     assert backup.handle(proposal(FIRST)) == [prepare("c", FIRST)]
 
 
-def test_a_backup_accepts_a_pre_prepare_that_carries_the_null_request():
+def test_a_backup_accepts_a_pre_prepare_with_an_empty_batch():
     backup = replica("c")
-    assert backup.handle(proposal(NULL_REQUEST)) == [prepare("c", NULL_REQUEST)]
+    assert backup.handle(proposal(NOTHING)) == [prepare("c", NOTHING)]
 
 
-@pytest.mark.parametrize("name", [name for name in not_requests() if name != "the null request"])
+@pytest.mark.parametrize("name", list(not_requests()))
 def test_a_backup_refuses_a_pre_prepare_whose_request_no_known_client_signed(name):
     backup = replica("c")
     assert backup.handle(proposal(not_requests()[name])) == []
@@ -413,8 +409,8 @@ def test_a_backup_refuses_a_pre_prepare_whose_request_no_known_client_signed(nam
 
 def test_a_backup_refuses_a_signed_request_under_the_digest_of_another():
     backup = replica("c")
-    wrong = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(SECOND), request=FIRST))
-    unsigned_digest = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(FIRST.message), request=FIRST))
+    wrong = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(batch(SECOND)), requests=batch(FIRST)))
+    unsigned_digest = sign(PrePrepare(sender="a", view=0, sequence_number=1, digest=digest(batch(FIRST.message)), requests=batch(FIRST)))
     assert backup.handle(wrong) == []
     assert backup.handle(unsigned_digest) == []
     assert backup.pre_prepares == {}
@@ -453,28 +449,28 @@ def test_a_view_change_that_proves_a_signed_request_is_counted_and_the_request_i
     next_primary.handle(view_change("c", [forged_certificate(FIRST)]))
     sent = next_primary.handle(view_change("d"))
     assert [type(signed.message) for signed in sent] == [NewView]
-    assert [signed.message.request for signed in sent[0].message.pre_prepares] == [FIRST]
+    assert [signed.message.requests for signed in sent[0].message.pre_prepares] == [(FIRST,)]
 
 
 def test_a_new_view_built_on_a_request_no_known_client_signed_is_refused():
     backup = replica("d")
     forged = forged_request(FIRST.message)
     changes = (view_change("b"), view_change("c", [forged_certificate(forged)]), view_change("a"))
-    pre_prepares = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(forged), request=forged)),)
+    pre_prepares = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(batch(forged)), requests=batch(forged))),)
     assert backup.handle(sign(NewView(sender="b", view=1, view_changes=changes, pre_prepares=pre_prepares))) == []
     assert backup.view == 0
     honest = (view_change("b"), view_change("c", [forged_certificate(FIRST)]), view_change("a"))
-    proposed = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(FIRST), request=FIRST)),)
+    proposed = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(batch(FIRST)), requests=batch(FIRST))),)
     sent = backup.handle(sign(NewView(sender="b", view=1, view_changes=honest, pre_prepares=proposed)))
     assert backup.view == 1
-    assert sent == [sign(Prepare("d", 1, 1, digest(FIRST)))]
+    assert sent == [sign(Prepare("d", 1, 1, digest(batch(FIRST))))]
 
 
 def test_a_request_proposed_again_in_a_new_view_is_awaited_no_more_once_it_commits():
     backup = replica("d", timeout=40)
     backup.handle_request(FIRST)
     honest = (view_change("b"), view_change("c", [forged_certificate(FIRST)]), view_change("a"))
-    proposed = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(FIRST), request=FIRST)),)
+    proposed = (sign(PrePrepare(sender="b", view=1, sequence_number=1, digest=digest(batch(FIRST)), requests=batch(FIRST))),)
     backup.handle(sign(NewView(sender="b", view=1, view_changes=honest, pre_prepares=proposed)))
     backup.handle(prepare("c", FIRST, 1, view=1))
     for sender in ("a", "b", "c"):

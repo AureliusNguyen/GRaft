@@ -13,7 +13,7 @@ from graft.pbft.messages import Checkpoint, NewView, PreparedCertificate, PrePre
 from graft.signing import SignedMessage, Verifier, digest
 from graft.transport.grpc_protobuf import raft_pb2
 from graft.transport.grpc_protobuf.serde import from_envelope, to_envelope
-from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, SLOTS, VIEW_CHANGES, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
+from tests.pbft_samples import NEW_VIEW, PROOF, PUBLIC_KEYS, REQUEST, SAMPLES, SLOTS, VIEW_CHANGES, batch, certificate, commit, pre_prepare, prepare, replica, sign, signed_request
 
 
 def over_the_wire(signed):
@@ -54,8 +54,8 @@ def test_the_fields_can_be_read_from_the_envelope_directly():
     signed = pre_prepare()
     inner = to_envelope(signed).pre_prepare
     assert inner.signature == signed.signature
-    assert (inner.message.sender, inner.message.view, inner.message.sequence_number, inner.message.digest) == ("a", 0, 1, digest(REQUEST))
-    request = inner.message.request
+    assert (inner.message.sender, inner.message.view, inner.message.sequence_number, inner.message.digest) == ("a", 0, 1, digest(batch(REQUEST)))
+    [request] = inner.message.requests
     assert json.loads(request.message.operation) == REQUEST.message.operation
     assert (request.message.timestamp, request.message.client, request.signature) == (7, "c1", REQUEST.signature)
 
@@ -75,8 +75,8 @@ def test_everything_inside_a_new_view_comes_back_as_tuples_of_signed_messages():
     assert type(first.message.prepared) is tuple and type(first.message.checkpoint) is tuple
     found = first.message.prepared[0]
     assert type(found) is PreparedCertificate and type(found.prepares) is tuple
-    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.request) is SignedMessage
-    assert type(found.pre_prepare.message.request.message) is Request
+    assert type(found.pre_prepare.message) is PrePrepare and type(found.pre_prepare.message.requests[0]) is SignedMessage
+    assert type(found.pre_prepare.message.requests[0].message) is Request
     assert type(found.prepares[0].message) is Prepare
     assert type(first.message.checkpoint[0].message) is Checkpoint
     assert type(back.pre_prepares[0].message) is PrePrepare
@@ -101,7 +101,7 @@ def test_a_replica_prepares_and_commits_with_messages_that_came_over_the_wire():
     for signed in (pre_prepare(), prepare("b"), prepare("c"), commit("a"), commit("b")):
         backup.handle(over_the_wire(signed))
     assert backup.commit_index == 1
-    assert backup.request_at(1) == REQUEST
+    assert backup.requests_at(1) == batch(REQUEST)
 
 
 @pytest.mark.parametrize("operation", [None, 0, 1.5, "text", True, [], [1, [2, [3]]], {"a": {"b": [None]}}])
@@ -109,14 +109,14 @@ def test_an_operation_can_be_any_json_value(operation):
     signed = pre_prepare(signed_request(operation))
     back = over_the_wire(signed)
     assert back == signed
-    assert type(back.message.request.message.operation) is type(operation)
+    assert type(back.message.requests[0].message.operation) is type(operation)
 
 
 def test_an_operation_keyed_by_numbers_arrives_keyed_by_text_with_the_same_digest_and_a_good_signature():
     request = signed_request({1: "one", 2: {3: "three"}})
     back = over_the_wire(pre_prepare(request))
-    assert back.message.request.message.operation == {"1": "one", "2": {"3": "three"}}
-    assert digest(back.message.request) == back.message.digest == digest(request)
+    assert back.message.requests[0].message.operation == {"1": "one", "2": {"3": "three"}}
+    assert digest(back.message.requests) == back.message.digest == digest(batch(request))
     assert Verifier(PUBLIC_KEYS).verify(back) is True
 
 
@@ -141,7 +141,7 @@ def test_an_operation_nested_too_deep_is_refused_wherever_it_hides():
 @pytest.mark.parametrize("operation", ["", "not json", "{", "[1,", "NaN", "Infinity", "-Infinity", "1e999", "[1, NaN]", '{"a": [-1e999]}'])
 def test_an_operation_that_is_not_json_is_refused(operation):
     envelope = to_envelope(pre_prepare())
-    envelope.pre_prepare.message.request.message.operation = operation
+    envelope.pre_prepare.message.requests[0].message.operation = operation
     with pytest.raises(ValueError):
         from_envelope(envelope)
 
@@ -153,9 +153,9 @@ def test_an_operation_keeps_its_ordinary_numbers():
 
 def test_a_request_with_any_signature_is_decoded_and_left_for_the_replica_to_refuse():
     envelope = to_envelope(pre_prepare())
-    envelope.pre_prepare.message.request.signature = b"\x00"
+    envelope.pre_prepare.message.requests[0].signature = b"\x00"
     arrived = from_envelope(envelope)
-    assert arrived.message.request == SignedMessage(REQUEST.message, b"\x00")
+    assert arrived.message.requests == (SignedMessage(REQUEST.message, b"\x00"),)
     backup = replica("c")
     assert backup.handle(arrived) == []
     assert backup.pre_prepares == {}
@@ -169,11 +169,10 @@ def test_a_raft_command_with_a_number_that_is_not_a_real_number_is_refused(comma
         from_envelope(envelope)
 
 
-def test_a_pre_prepare_without_a_request_is_refused():
+def test_a_pre_prepare_that_lost_its_requests_is_refused_by_a_replica():
     envelope = to_envelope(pre_prepare())
-    envelope.pre_prepare.message.ClearField("request")
-    with pytest.raises(ValueError):
-        from_envelope(envelope)
+    envelope.pre_prepare.message.ClearField("requests")
+    assert replica("c").handle(from_envelope(envelope)) == []
 
 
 def test_a_signed_message_with_nothing_in_it_is_decoded_and_then_ignored_by_a_replica():
