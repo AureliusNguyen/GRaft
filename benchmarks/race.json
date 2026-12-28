@@ -1,0 +1,179 @@
+{
+  "graft": {
+    "load": [
+      {
+        "operation": "write",
+        "clients": 1,
+        "per_second": 179.7,
+        "median_ms": 5.24690399999983,
+        "p99_ms": 10.455606000000007,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 16,
+        "per_second": 1176.1,
+        "median_ms": 13.133940000000344,
+        "p99_ms": 24.250752000000375,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 64,
+        "per_second": 2042.9,
+        "median_ms": 30.762468999999015,
+        "p99_ms": 48.13973100000002,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 1,
+        "per_second": 718.4,
+        "median_ms": 1.3539169999998713,
+        "p99_ms": 2.3470570000005964,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 16,
+        "per_second": 2299.7,
+        "median_ms": 6.700209999999984,
+        "p99_ms": 12.65851600000012,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 64,
+        "per_second": 3632.3,
+        "median_ms": 16.99134699999938,
+        "p99_ms": 32.10103799999953,
+        "failed": 0
+      }
+    ],
+    "failover_seconds": [
+      0.7702446409999999,
+      0.94561377,
+      0.8133564020000001,
+      0.8422445679999999,
+      0.8721081229999998
+    ]
+  },
+  "etcd": {
+    "load": [
+      {
+        "operation": "write",
+        "clients": 1,
+        "per_second": 411.8,
+        "median_ms": 2.201402999999047,
+        "p99_ms": 6.055824000000598,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 16,
+        "per_second": 2241.5,
+        "median_ms": 6.837042999999987,
+        "p99_ms": 14.519848999999141,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 64,
+        "per_second": 5834.9,
+        "median_ms": 10.450652999999477,
+        "p99_ms": 21.239581999999757,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 1,
+        "per_second": 2533.0,
+        "median_ms": 0.3777600000001158,
+        "p99_ms": 0.7596180000000174,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 16,
+        "per_second": 12168.5,
+        "median_ms": 1.1840350000000832,
+        "p99_ms": 4.09164800000017,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 64,
+        "per_second": 17876.0,
+        "median_ms": 3.257146000000155,
+        "p99_ms": 8.84943899999957,
+        "failed": 0
+      }
+    ],
+    "failover_seconds": [
+      1.849996775,
+      1.1203330029999998,
+      1.097446992,
+      1.214952844,
+      1.225326792
+    ]
+  },
+  "zookeeper": {
+    "load": [
+      {
+        "operation": "write",
+        "clients": 1,
+        "per_second": 430.5,
+        "median_ms": 2.0690099999995937,
+        "p99_ms": 6.09320400000013,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 16,
+        "per_second": 3130.8,
+        "median_ms": 4.726814999999718,
+        "p99_ms": 11.461549999999932,
+        "failed": 0
+      },
+      {
+        "operation": "write",
+        "clients": 64,
+        "per_second": 8441.1,
+        "median_ms": 7.405217999999936,
+        "p99_ms": 14.227547000000007,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 1,
+        "per_second": 2258.2,
+        "median_ms": 0.4274540000004379,
+        "p99_ms": 0.8270010000002159,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 16,
+        "per_second": 23944.5,
+        "median_ms": 0.6085829999999959,
+        "p99_ms": 1.7852860000000526,
+        "failed": 0
+      },
+      {
+        "operation": "read",
+        "clients": 64,
+        "per_second": 31049.8,
+        "median_ms": 1.9131439999999778,
+        "p99_ms": 4.5419220000000315,
+        "failed": 0
+      }
+    ],
+    "failover_seconds": [
+      1.0267239950000002,
+      1.0387813259999998,
+      1.035519167,
+      1.038617715,
+      1.030482858
+    ]
+  }
+}

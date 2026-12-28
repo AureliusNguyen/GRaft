@@ -21,6 +21,7 @@ HAIRLINE = "#e8e5df"
 FADED = "#b9b5c3"
 COLORS = {"raft": "#5b5bd6", "pbft": "#f2694b"}
 NAMES = {"raft": "Raft", "pbft": "PBFT"}
+RIVALS = {"graft": "GRaft", "etcd": "etcd", "zookeeper": "ZooKeeper"}
 FONTS = ["Lato", "Segoe UI", "Helvetica Neue", "Arial", "DejaVu Sans"]
 WIDTH = 10
 DOTS_PER_INCH = 200
@@ -193,12 +194,42 @@ def draw_speedup():
     )
 
 
+def draw_race():
+    race = load_results("race")
+    writes = {system: next(row["per_second"] for row in race[system]["load"] if (row["operation"], row["clients"]) == ("write", 64)) for system in RIVALS}
+    recovery = {system: sorted(race[system]["failover_seconds"])[len(race[system]["failover_seconds"]) // 2] for system in RIVALS}
+    panels = [("Writes per second, higher is better", writes, "{:,.0f}"), ("Seconds to recover from a killed leader, lower is better", recovery, "{:.1f} s")]
+    figure = new_figure(
+        5.4,
+        "Python against the professionals",
+        "GRaft, etcd and ZooKeeper with 3 nodes each, 64 clients, on the same 2-core laptop",
+        "Default settings. GRaft suspects a dead leader sooner than etcd. With equal timeouts the two recover about equally fast.",
+    )
+
+    for position, (label, values, form) in enumerate(panels):
+        left = MARGIN + 0.45 * position
+        axes = add_plot(figure, 1.0, 3.9, left, left + 0.42)
+        figure.text(left, 4.2 / 5.4, label, fontsize=11.5, color=INK, va="center")
+        axes.set_xlim(-0.5, len(RIVALS) - 0.5)
+        axes.set_ylim(0, 1.15 * max(values.values()))
+        axes.set_yticks([])
+
+        for place, (system, value) in enumerate(values.items()):
+            draw_column(axes, place, value, 0.62, COLORS["raft"] if system == "graft" else FADED)
+            axes.annotate(form.format(value), (place, value), (0, 6), textcoords="offset points", ha="center", fontsize=14, fontweight="bold", color=INK)
+
+        axes.set_xticks(range(len(RIVALS)), RIVALS.values(), fontsize=12.5)
+
+    save(figure, "race")
+
+
 def main():
     plt.rcParams["font.family"] = [font for font in FONTS if font in matplotlib.font_manager.get_font_names()]
     draw_steady()
     draw_failover()
     draw_speed()
     draw_speedup()
+    draw_race()
 
 
 if __name__ == "__main__":

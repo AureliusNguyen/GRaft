@@ -22,7 +22,11 @@ def results(protocol):
 def test_every_graph_is_drawn_and_says_what_was_measured(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(run_charts, "RESULTS_DIR", tmp_path)
     slow = {"load": [{"operation": "write", "clients": count, "per_second": 2.0 * count} for count in (1, 8)]}
-    for name, saved in {"raft_http": results("raft"), "pbft_http": results("pbft"), "pbft_http_before_status_messages": {"steady": [7, 3, 0, 0]}, "raft_http_before_speedup": slow}.items():
+    race = {
+        system: {"load": [{"operation": "read", "clients": 64, "per_second": 1.0}, {"operation": "write", "clients": 64, "per_second": speed}], "failover_seconds": [9.0, seconds, 0.1]}
+        for system, speed, seconds in (("graft", 1234.0, 0.8), ("etcd", 5678.0, 1.2), ("zookeeper", 8765.0, 1.1))
+    }
+    for name, saved in {"raft_http": results("raft"), "pbft_http": results("pbft"), "pbft_http_before_status_messages": {"steady": [7, 3, 0, 0]}, "raft_http_before_speedup": slow, "race": race}.items():
         (tmp_path / f"{name}.json").write_text(json.dumps(saved))
     words = {}
     save = run_charts.save
@@ -34,8 +38,9 @@ def test_every_graph_is_drawn_and_says_what_was_measured(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(run_charts, "save", read_and_save)
     run_charts.main()
-    assert all((tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG") for name in ("steady", "failover", "speed", "speedup"))
+    assert all((tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG") for name in ("steady", "failover", "speed", "speedup", "race"))
     assert {"22 writes/s on average", "nothing after 2 seconds"} <= words["steady"]
     assert "writes again after 2.0 s" in words["failover"]
     assert {"5", "40", "Raft", "PBFT"} <= words["speed"]
     assert {"2.5 times more writes, same laptop", "Before", "After", "2", "16", "5", "40"} <= words["speedup"]
+    assert {"GRaft", "etcd", "ZooKeeper", "1,234", "5,678", "8,765", "0.8 s", "1.2 s", "1.1 s"} <= words["race"]
